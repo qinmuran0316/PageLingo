@@ -17,6 +17,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // @grant        GM_deleteValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_setClipboard
@@ -587,15 +588,73 @@
   }
 
   const settings = loadSettings();
+  let settingsBaseline = JSON.parse(JSON.stringify(settings));
+
+  function mergeSettingChanges(local, baseline, latest) {
+    if (JSON.stringify(local) === JSON.stringify(baseline)) return latest;
+    if (!local || typeof local !== 'object' || Array.isArray(local)) return local;
+    const merged = { ...(latest && typeof latest === 'object' ? latest : {}) };
+    const previous = baseline && typeof baseline === 'object' ? baseline : {};
+    for (const key of new Set([...Object.keys(local), ...Object.keys(previous)])) {
+      if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+      if (!Object.prototype.hasOwnProperty.call(local, key)) delete merged[key];
+      else merged[key] = mergeSettingChanges(local[key], previous[key], merged[key]);
+    }
+    return merged;
+  }
+
+  function applyRemoteSettingsEffects(previous) {
+    const host = location.host || location.hostname || 'local';
+    const oldSite = previous.sites[host] || {};
+    const site = getSiteSettings();
+    const requestChanged = ['provider', 'targetLang', 'autoFallback', 'allowLowQuality', 'deeplKey', 'fullPage']
+      .some(key => previous[key] !== settings[key]) || oldSite.exclude !== site.exclude;
+    if (!settings.persistentCache && previous.persistentCache) resetMemoryCache();
+    if (requestChanged || !settings.selection) closeSelectionUi();
+    if (session.active && site.disabled) stopTranslation('其他标签页已禁用本网站');
+    else if (session.active && requestChanged) restartTranslation();
+    else if (session.active && (previous.translationOnly !== settings.translationOnly ||
+      previous.showOriginal !== settings.showOriginal)) updateTranslationDisplay();
+    else if (!session.active && site.auto && !site.disabled && !document.hidden) startTranslation();
+    syncSettingsToUi();
+    syncUi();
+  }
 
   function saveSettings() {
+    const previous = JSON.parse(JSON.stringify(settings));
+    const merged = mergeSettingChanges(settings, settingsBaseline, loadSettings());
+    Object.assign(settings, merged);
+    settingsBaseline = JSON.parse(JSON.stringify(settings));
     gm.set(SETTINGS_KEY, JSON.stringify(settings));
+    if (JSON.stringify(previous) !== JSON.stringify(settings)) applyRemoteSettingsEffects(previous);
+  }
+
+  function setupStorageSync() {
+    if (typeof GM_addValueChangeListener !== 'function' || typeof GM_getValue !== 'function') return;
+    try {
+      GM_addValueChangeListener(SETTINGS_KEY, (_key, _old, _value, remote) => {
+        if (!remote) return;
+        const previous = JSON.parse(JSON.stringify(settings));
+        Object.assign(settings, mergeSettingChanges(settings, settingsBaseline, loadSettings()));
+        settingsBaseline = JSON.parse(JSON.stringify(settings));
+        applyRemoteSettingsEffects(previous);
+      });
+      GM_addValueChangeListener(CACHE_STORAGE_KEY, (_key, _old, value, remote) => {
+        if (!remote) return;
+        try {
+          if (value === undefined || value === null || JSON.parse(value).entries?.length === 0) resetMemoryCache();
+          else loadPersistentCache();
+        } catch (_) { /* Ignore malformed data from another tab. */ }
+      });
+    } catch (err) { logWarn('跨标签页同步不可用，仍在保存前合并设置', err); }
   }
 
   function getSiteSettings() {
     const host = location.host || location.hostname || 'local';
     if (!settings.sites[host] || typeof settings.sites[host] !== 'object') {
       settings.sites[host] = { auto: false, disabled: false, exclude: '' };
+      // Reading an implicit default is not a local edit to another tab's rules.
+      if (!settingsBaseline.sites[host]) settingsBaseline.sites[host] = { ...settings.sites[host] };
     }
     if (typeof settings.sites[host].exclude !== 'string') settings.sites[host].exclude = '';
     return settings.sites[host];
@@ -702,11 +761,15 @@
     }
   }
 
-  function clearCache() {
+  function resetMemoryCache() {
     if (cacheWriteTimer) clearTimeout(cacheWriteTimer);
     cacheWriteTimer = 0;
     cache.clear();
     cacheBytes = 0;
+  }
+
+  function clearCache() {
+    resetMemoryCache();
     if (typeof GM_deleteValue === 'function') gm.remove(CACHE_STORAGE_KEY);
     else if (typeof GM_setValue === 'function') gm.set(CACHE_STORAGE_KEY, JSON.stringify({ entries: [] }));
   }
@@ -730,6 +793,7 @@
           expiresAt > Date.now() + CACHE_TTL_MS) continue;
         const bytes = (key.length + translation.length) * 2 + 80;
         if (bytes > CACHE_MAX_BYTES) continue;
+        if (cache.has(key) && cache.get(key).expiresAt > expiresAt) continue;
         if (cache.has(key)) cacheBytes -= cache.get(key).bytes;
         cache.set(key, { translation, provider, bytes, expiresAt });
         cacheBytes += bytes;
@@ -747,6 +811,7 @@
     if (cacheWriteTimer) clearTimeout(cacheWriteTimer);
     cacheWriteTimer = 0;
     if (!canPersistCache()) return;
+    loadPersistentCache();
     const entries = Array.from(cache).filter(([, value]) => value.expiresAt > Date.now())
       .map(([key, value]) => [key, value.translation, value.provider, value.expiresAt]);
     gm.set(CACHE_STORAGE_KEY, JSON.stringify({ entries }));
@@ -1640,7 +1705,7 @@
     // Keep short labels and one-letter words such as “I”, “A”, or “X” in the
     // queue. Interactive page chrome often consists of very short labels, and
     // dropping them makes a page look only partially translated.
-    if (value.length < 1 || !/[\p{L}\p{N}]/u.test(value)) return false;
+    if (value.length < 1 || !/\p{L}/u.test(value)) return false;
     // A Chinese document may contain untranslated English/Japanese/Korean UI.
     // Language metadata alone must never discard those foreign-script words.
     const langNode = el && el.closest('[lang]');
@@ -4119,6 +4184,7 @@ details.more[open] summary { margin-bottom: 8px; }
     loadPersistentCache();
     injectPageStyle();
     createUi();
+    setupStorageSync();
     onStatus(() => updateUi());
     setupKeyboard();
     setupSelection();

@@ -6,6 +6,80 @@ let browser;
 before(async () => { browser = await launchBrowser(); });
 after(async () => { if (browser) await browser.close(); });
 
+test('a stale tab saves only its changed preferences and preserves other website rules', async () => {
+  const first = await fixture(browser, '<p>First tab.</p>');
+  const second = await fixture(browser, '<p>Second tab.</p>');
+  try {
+    await change(first.page, 'target', 'ja');
+    const latest = await first.page.evaluate(() => {
+      const stored = JSON.parse(window.__store['et:settings:v1']);
+      stored.sites['other.example'] = { auto: true, exclude: '.comments' };
+      return JSON.stringify(stored);
+    });
+    await second.page.evaluate(value => { window.__store['et:settings:v1'] = value; }, latest);
+    await change(second.page, 'siteExclude', '.advertisement');
+    const saved = await second.page.evaluate(() => JSON.parse(window.__store['et:settings:v1']));
+    assert.equal(saved.targetLang, 'ja');
+    assert.equal(saved.sites['other.example'].exclude, '.comments');
+    assert.equal(saved.sites['pagelingo.test'].exclude, '.advertisement');
+  } finally { await first.page.close(); await second.page.close(); }
+});
+
+check('remote language changes update controls and replace active translations',
+  '<p>Hello from a synchronized tab.</p>', {}, async page => {
+    await start(page);
+    await page.evaluate(() => {
+      const stored = JSON.parse(window.__store['et:settings:v1']);
+      stored.targetLang = 'ja';
+      window.__remoteStorage('et:settings:v1', JSON.stringify(stored));
+    });
+    await page.waitForFunction(() => document.querySelector('.et-translation')?.lang === 'ja');
+    assert.equal(await page.evaluate(() => window.__TEST.getUi().target.value), 'ja');
+    assert.equal((await inspect(page)).calls.at(-1).target, 'ja');
+  });
+
+test('cache writes merge translations saved by another tab', async () => {
+  const first = await fixture(browser, '<p>Unique first-tab article.</p>');
+  const second = await fixture(browser, '<p>Unique second-tab article.</p>');
+  try {
+    await start(first.page);
+    await start(second.page);
+    const latest = await first.page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      return window.__store['et:cache:v1'];
+    });
+    const entries = await second.page.evaluate(value => {
+      window.__store['et:cache:v1'] = value;
+      window.dispatchEvent(new PageTransitionEvent('pagehide'));
+      return JSON.parse(window.__store['et:cache:v1']).entries;
+    }, latest);
+    assert.ok(entries.some(entry => entry[0].endsWith('Unique first-tab article.')));
+    assert.ok(entries.some(entry => entry[0].endsWith('Unique second-tab article.')));
+  } finally { await first.page.close(); await second.page.close(); }
+});
+
+check('remote cache clearing removes stale in-memory translations', '<p>Cache clearing across tabs.</p>',
+  {}, async page => {
+    await start(page);
+    await page.evaluate(() => {
+      window.__TEST.stopTranslation();
+      window.__remoteStorage('et:cache:v1', undefined);
+    });
+    await start(page);
+    assert.equal((await inspect(page)).calls.length, 2);
+  });
+
+check('numeric-only labels stay local while filenames and mixed foreign text are submitted',
+  '<p>2026</p><p>$12.99</p><p>2026-11-01</p><p>README.md</p><p>Release v1.2.3!</p>' +
+  '<p lang="zh-CN">这段已经是简体中文。</p><p lang="zh-CN">高级 Advanced settings</p>' +
+  '<p lang="zh-Hant">這是一段需要轉換的繁體內容。</p><p>未標記的漢字內容</p>', {}, async page => {
+    await start(page);
+    assert.deepEqual((await inspect(page)).calls.flatMap(call => call.texts), [
+      'README.md', 'Release v1.2.3!', '高级 Advanced settings',
+      '這是一段需要轉換的繁體內容。', '未標記的漢字內容',
+    ]);
+  });
+
 function check(name, html, config, callback) {
   test(name, { timeout: 15000 }, async () => {
     const context = await fixture(browser, html, config);

@@ -49,6 +49,19 @@ async function fixture(browser, html, { settings = {}, mock = {}, source, viewpo
     await page.evaluate(({ settings, mock, stored, freshInstall }) => {
       window.__calls = [];
       window.__writes = [];
+      const valueListeners = new Map();
+      window.GM_addValueChangeListener = (key, callback) => {
+        const callbacks = valueListeners.get(key) || [];
+        callbacks.push(callback);
+        valueListeners.set(key, callbacks);
+        return callbacks.length;
+      };
+      window.__remoteStorage = (key, value) => {
+        const previous = window.__store[key];
+        if (value === undefined) delete window.__store[key];
+        else window.__store[key] = value;
+        for (const callback of valueListeners.get(key) || []) callback(key, previous, value, true);
+      };
       window.__store = { ...(freshInstall ? {} : { 'et:settings:v1': JSON.stringify({
         // Keep feature scenarios explicit when installation defaults change.
         schemaVersion: 5, provider: 'microsoft', targetLang: 'zh-CN', autoFallback: false,
