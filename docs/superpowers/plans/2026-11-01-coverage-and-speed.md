@@ -60,4 +60,4 @@
 - [x] Sync version 0.11.0 and accurate bilingual feature/limitation documentation.
 - [x] Run complete suite, syntax, diff checks and the existing batch benchmark. Final 121/121 pass; three alternating benchmark rounds retain one Microsoft request for 120 paragraphs and comparable batch timing.
 - [x] Obtain one independent whole-change review, resolve substantive findings with reproducing tests and fresh validation. Four P2 findings resolved; five additional RED→GREEN cases cover input drafts, slots and late roots, including hidden native hosts.
-- [ ] Integrate the verified work into the user checkout and report exact results.
+- [x] Integrate the verified work into the user checkout and report exact results. Fast-forwarded `main` to the tested source commit `ce8ad8a`; syntax/diff checks pass in the user checkout. Final suite and benchmark logs are preserved locally under `tests/results/2026-11-01-v0.11.0/`.
