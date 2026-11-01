@@ -58,6 +58,6 @@
 **Files:** script metadata, package files, README.md, REVIEW.md, tests/README.md.
 
 - [x] Sync version 0.11.0 and accurate bilingual feature/limitation documentation.
-- [ ] Run complete suite, syntax, diff checks and the existing batch benchmark.
-- [ ] Obtain one independent whole-change review, resolve substantive findings with reproducing tests and fresh validation.
+- [x] Run complete suite, syntax, diff checks and the existing batch benchmark. Final 121/121 pass; three alternating benchmark rounds retain one Microsoft request for 120 paragraphs and comparable batch timing.
+- [x] Obtain one independent whole-change review, resolve substantive findings with reproducing tests and fresh validation. Four P2 findings resolved; five additional RED→GREEN cases cover input drafts, slots and late roots, including hidden native hosts.
 - [ ] Integrate the verified work into the user checkout and report exact results.

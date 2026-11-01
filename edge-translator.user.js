@@ -130,6 +130,10 @@
     'BLOCKQUOTE', 'FIGCAPTION', 'CAPTION', 'LABEL',
   ]);
   const CONTENT_SKIP_SELECTOR = SKIP_CLOSEST_SELECTOR.split(',').filter(value => value !== 'iframe').join(',');
+  const NATIVE_SHADOW_HOST_TAGS = new Set([
+    'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BODY', 'DIV', 'FOOTER', 'H1', 'H2', 'H3',
+    'H4', 'H5', 'H6', 'HEADER', 'MAIN', 'NAV', 'P', 'SECTION', 'SPAN',
+  ]);
   const INTERACTIVE_SELECTOR = 'a,button,input,select,textarea,summary,[role="button"],[role="tab"],[role="menuitem"]';
   const PAGE_CHROME_SELECTOR = 'nav,header,aside,footer,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"]';
   const INLINE_ORIGIN_TAGS = new Set([
@@ -617,7 +621,7 @@
     else if (session.active && (previous.translationOnly !== settings.translationOnly ||
       previous.showOriginal !== settings.showOriginal)) updateTranslationDisplay();
     else if (!session.active && site.auto && !site.disabled && (!oldSite.auto || oldSite.disabled) && !document.hidden) startTranslation();
-    syncSettingsToUi();
+    syncSettingsToUi(previous);
     syncUi();
   }
 
@@ -1317,6 +1321,7 @@
     attributeTargets: new Set(),
     contentRoots: new Map(),
     contentHosts: new Set(),
+    contentHostIterator: null,
     contentFrames: new Map(),
     contentTimer: 0,
     stats: { total: 0, done: 0, failed: 0 },
@@ -1512,7 +1517,7 @@
   }
 
   function preservesComponent(el) {
-    return !!el.shadowRoot || (el.localName.includes('-') && !normalizeText(el.textContent));
+    return !!el.shadowRoot || el.localName.includes('-');
   }
 
   function wrapSourceContent(el) {
@@ -1837,12 +1842,31 @@
   }
 
   function* textBlockCandidate(el, context) {
+    const descendants = el.querySelectorAll('*');
+    let componentBoundary = preservesComponent(el);
+    for (const child of descendants) {
+      if (componentBoundary) break;
+      yield null;
+      componentBoundary = preservesComponent(child);
+    }
+    // Keep component light DOM in its original slots and out of surrounding
+    // source wrappers. A named slot's direct child must retain its parent.
+    if (componentBoundary) {
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === 1) yield* candidateSteps(child);
+        else if (child.nodeType === 3) {
+          const run = textRun(child);
+          if (run) yield* candidateSteps(run);
+        }
+      }
+      return;
+    }
     if (isEligibleTextBlock(el, context)) yield el;
     // A sentence may merge inline descendants while their attributes need
     // independent targets, including options whose visible label is implicit.
-    for (const child of el.querySelectorAll('*')) {
+    for (const child of descendants) {
       yield null;
-      if (child.shadowRoot || child.tagName === 'IFRAME' || child.localName.includes('-')) discoverContentRoots(child);
+      discoverContentRoots(child);
       if (child.matches('[title],[aria-label],input,textarea,img,area,select,option,optgroup')) yield* attributeCandidates(child, context);
     }
   }
@@ -2384,7 +2408,26 @@
   }
 
   function discoverContentRoots(el) {
-    if (!session.active || isOwnNode(el)) return;
+    if (!session.active) return;
+    if (isOwnNode(el)) {
+      if (!el.shadowRoot || !session.contentHosts.has(el) || el.closest('.et-translation,#' + HOST_ID)) return;
+      // A native element can acquire a root after its enclosing paragraph was
+      // hidden. Restore and rescan that paragraph using the new boundaries.
+      const owner = findStatefulAncestor(el);
+      const state = owner && elementStates.get(owner);
+      if (!state || ['queued', 'active'].includes(state.status) || !contentBoundaryAllowed(owner)) return;
+      removeTranslationNode(state.translationEl);
+      session.renderQueue.delete(owner);
+      if (session.renderRound) session.renderRound.delete(owner);
+      session.failedElements.delete(owner);
+      session.elements.delete(owner);
+      session.stats.total = Math.max(0, session.stats.total - state.chunks.length);
+      session.stats.done = Math.max(0, session.stats.done - state.results.filter(Boolean).length);
+      session.stats.failed = Math.max(0, session.stats.failed - state.failedParts.size);
+      elementStates.delete(owner);
+      observed.delete(owner);
+      observeCandidates(owner);
+    }
     if (el.tagName === 'IFRAME') {
       if (!contentBoundaryAllowed(el)) return;
       if (!session.contentFrames.has(el)) {
@@ -2401,7 +2444,8 @@
     if (el.shadowRoot) {
       session.contentHosts.delete(el);
       registerContentRoot(el.shadowRoot, el);
-    } else if (el.localName.includes('-')) {
+    } else if (!session.textRuns.has(el) &&
+      (el.localName.includes('-') || NATIVE_SHADOW_HOST_TAGS.has(el.tagName))) {
       session.contentHosts.add(el);
     }
   }
@@ -2452,7 +2496,6 @@
           frame.removeEventListener('load', onLoad);
           session.contentFrames.delete(frame);
         }
-        for (const host of session.contentHosts) if (!isContentConnected(host)) session.contentHosts.delete(host);
       });
     } finally { pruningContentRoots = false; }
     scheduleRenderCommit();
@@ -2466,6 +2509,7 @@
     session.contentRoots.clear();
     session.contentFrames.clear();
     session.contentHosts.clear();
+    session.contentHostIterator = null;
   }
 
   function ensureMutationObserver() {
@@ -2476,7 +2520,16 @@
     session.contentTimer = setInterval(() => {
       if (!session.active || document.hidden) return;
       pruneContentRoots();
-      for (const host of session.contentHosts) discoverContentRoots(host);
+      // attachShadow does not emit a light-DOM mutation. Rotate through known
+      // hosts without rescanning the entire page or blocking a long frame.
+      if (!session.contentHostIterator) session.contentHostIterator = session.contentHosts.values();
+      const started = performance.now();
+      for (let count = 0; count < 256 && performance.now() - started < SCAN_BUDGET_MS; count++) {
+        const next = session.contentHostIterator.next();
+        if (next.done) { session.contentHostIterator = null; break; }
+        if (!isContentConnected(next.value)) session.contentHosts.delete(next.value);
+        else discoverContentRoots(next.value);
+      }
       for (const frame of session.contentFrames.keys()) discoverContentRoots(frame);
     }, 1200);
   }
@@ -3951,8 +4004,16 @@ details.more[open] summary { margin-bottom: 8px; }
     if (!ui.selCard.hidden) positionSelectionCard(selectionAnchor);
   }
 
-  function syncSettingsToUi() {
+  function syncSettingsToUi(previous) {
     if (!ui) return;
+    const host = location.host || location.hostname || 'local';
+    const drafts = previous ? [
+      ['deeplKey', ''],
+      ['siteExclude', previous.sites[host]?.exclude || ''],
+      ['shortcutToggle', previous.shortcuts.toggle],
+      ['shortcutPanel', previous.shortcuts.panel],
+    ].filter(([name, value]) => ui[name].value !== value)
+      .map(([name]) => [name, ui[name].value]) : [];
     ui.provider.value = settings.provider;
     ui.target.value = settings.targetLang;
     ui.autoFallback.checked = settings.autoFallback;
@@ -3975,6 +4036,7 @@ details.more[open] summary { margin-bottom: 8px; }
     ui.siteExclude.value = site.exclude || '';
     ui.shortcutToggle.value = settings.shortcuts.toggle;
     ui.shortcutPanel.value = settings.shortcuts.panel;
+    for (const [name, value] of drafts) ui[name].value = value;
   }
 
   function updateUi() {
@@ -4011,7 +4073,6 @@ details.more[open] summary { margin-bottom: 8px; }
     ui.retry.disabled = !active || session.failedElements.size === 0;
     ui.siteAuto.checked = !!site.auto;
     ui.siteDisabled.checked = !!site.disabled;
-    ui.siteExclude.value = site.exclude || '';
   }
 
   function togglePanel() {
@@ -4145,6 +4206,7 @@ details.more[open] summary { margin-bottom: 8px; }
       syncUi();
       return;
     }
+    ui.deeplKey.value = '';
     if (value === settings.deeplKey) return;
     settings.deeplKey = value;
     providerStates.deepl = createProviderState();

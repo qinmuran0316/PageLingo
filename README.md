@@ -18,9 +18,9 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 
 ### v0.11.0：补译、组件支持与跨标签页稳定性
 
-- 开放式 Shadow DOM 组件和可访问的同源 iframe 接入同一批量队列，与主页面共用去重、缓存、翻译范围和统一显示；支持动态内容、子页面重载、还原和移除清理。
+- 开放式 Shadow DOM 组件和可访问的同源 iframe 接入同一批量队列，与主页面共用去重、缓存、翻译范围和统一显示；支持动态内容、子页面重载、还原和移除清理。插槽文字独立翻译并保留原始分配；延迟初始化的自定义组件和普通 HTML 宿主以有限轮询补扫。
 - “快捷键与维护”新增“补译当前屏幕”和“点选段落补译”。点选模式中，点击段落重新请求译文，其他译文保持不变；按 Esc 退出。代码、编辑区和排除区域仍受保护。
-- 保存设置前只合并本次修改的字段，保留其他标签页修改的网站规则；管理器支持存储监听时同步远程修改。缓存保存前合并有效条目，远程清空同步清理内存。
+- 保存设置前只合并本次修改的字段，保留其他标签页修改的网站规则；管理器支持存储监听时同步远程修改，保留正在输入的 Key、快捷键和排除规则草稿。缓存保存前合并有效条目，远程清空同步清理内存。
 - 纯数字、价格数字和日期数字不再浪费翻译请求；明确标记为目标中文的纯中文保持本地。无语言标记的汉字文本保守处理，保留繁简转换与混合外文翻译。
 - 保留现有普通页整页、大页面当前屏幕和每轮一起显示的方式，不新增收费接口。
 
@@ -225,6 +225,7 @@ Key 只保存在脚本管理器本地存储中，只会发送给 DeepL 官方端
 - **v0.8.0 覆盖与速度（2026-10-23）**：79 项浏览器回归通过。针对 GitHub 风格界面构建的 20 项文字模拟夹具中，v0.7.2 提取 5 项，v0.8.0 提取全部 20 项，两版均为一次批量请求；该结果不代表所有网站的覆盖率。与 v0.7.2 交替运行 3 轮，120 段正文在 600ms 模拟响应下的完整显示中位耗时均约 635ms。另以 8 个公开界面词测试真实微软端点，HTTP 200、返回完整译文，约 0.85 秒；真实速度随网络变化。
 - **v0.9.0 Markdown 完整度与回归（2026-10-23）**：81 项浏览器回归全部通过，新增 README/Markdown 标题、文件名、版本号、标点句子、GitHub 文档文件名和行内代码保护测试。基准中 Google 批量 24 段保持 1 次请求、约 620ms；自动择快 120 段约 645ms；微软批量 120 段约 643ms；刷新命中缓存约 13ms。模拟数据用于比较调度策略，真实速度随网络变化。
 - **v0.9.1 修复验收（2026-10-24）**：95 项浏览器回归通过。与 v0.9.0 各交替运行 3 轮，固定工作量的微软 120 段保持 1 次请求、约 644ms，Google 24 段约 620ms，刷新缓存约 12ms。另以默认配置比较 400 段长页：旧版提交 400 段/4 次请求，新版只提交初始视口 24 段/1 次请求；在每次 600ms 模拟响应下，首屏显示中位耗时约从 1.52 秒降至 0.65 秒。后者工作量不同，反映范围调整带来的首屏等待变化，不代表同等全文翻译量的加速。
+- **v0.11.0 修复验收（2026-11-01）**：121 项浏览器回归全部通过。与 v0.10.0 交替各运行 3 轮，微软 120 段仍为一次请求、约 645ms，Google 24 段约 619ms，刷新缓存约 13ms，批量耗时基本持平。120 个纯数字加 2 段外文的夹具，提交文本条目从 122 降到 2，HTTP 请求仍为一次。以上为模拟接口测试，不能代表真实网络速度。
 - 尚未在真实 Tampermonkey / ScriptCat 扩展中完成安装、权限和升级验收，也尚未用真实 DeepL Key 调用；这是发布前剩余的人工测试。
 
 ### 实现说明
@@ -252,9 +253,9 @@ Current version: `0.11.0`. View the userscript file: [edge-translator.user.js](e
 
 ### New in 0.11.0: paragraph retries, components and cross-tab reliability
 
-- Open Shadow DOM components and accessible same-origin iframes share the page's batching, deduplication, cache, adaptive scope and unified display. Dynamic content, frame reloads, restoration and removal cleanup are supported.
+- Open Shadow DOM components and accessible same-origin iframes share the page's batching, deduplication, cache, adaptive scope and unified display. Dynamic content, frame reloads, restoration and removal cleanup are supported. Slotted text translates independently without changing slot assignment; bounded polling discovers late roots on custom and native HTML hosts.
 - Use **补译当前屏幕** to rescan visible content, or **点选段落补译** to pick and request one paragraph again while keeping other translations. Press Esc to cancel picking. Code, editable inputs and excluded regions remain protected.
-- Merge only locally changed preference fields before saving; preserve other tabs' website rules and listen for remote updates when supported. Merge valid saved cache entries before writing and clear in-memory cache on remote clearing.
+- Merge only locally changed preference fields before saving; preserve other tabs' website rules and listen for remote updates when supported, keeping unsaved key, shortcut and exclusion drafts. Merge valid saved cache entries before writing and clear in-memory cache on remote clearing.
 - Keep numeric-only labels local. Explicitly marked target-language Chinese is skipped, while unmarked Han text remains eligible to preserve Chinese conversion and mixed-language coverage.
 
 ### New in 0.10.0: site exclusion rules and dynamic route handling
@@ -454,6 +455,7 @@ Checks performed locally on 2026-10-22:
 - **v0.7.0 regression checks**: 57 browser tests include Google batches and response validation, automatic routing and cancellation, cache across reloads/expiration/disabling/clearing, request-free display switches, and single-click controls.
 - **v0.9.0 Markdown coverage and regression**: all 81 browser tests pass, including README/Markdown headings, file names, versions, punctuation-rich sentences, GitHub documentation filenames, and inline-code protection. The benchmark keeps Google's 24-item batch at one request and about 620ms, automatic routing for 120 paragraphs at about 645ms, Microsoft batching at about 643ms, and reload cache hits at about 13ms under simulated conditions.
 - **v0.10.0 acceptance (2026-10-24)**: all 96 browser tests pass. The release adds per-site CSS exclusion rules, invalid-selector handling, special control coverage, protected-inline recovery, and hash-router detection. The v0.9.1 batch benchmarks remain unchanged because the new rules only affect candidate filtering.
+- **v0.11.0 acceptance (2026-11-01)**: all 121 browser tests pass. Three alternating runs against v0.10.0 keep 120 Microsoft paragraphs at one request and about 645ms, 24 Google paragraphs at about 619ms, and cached reloads at about 13ms, with similar batch timing overall. A fixture with 120 numeric labels and two foreign-language paragraphs reduces submitted text items from 122 to two while keeping one HTTP request. These are simulated endpoint measurements, not real network timings.
 - Installation, permission, and upgrade acceptance in real Tampermonkey / ScriptCat extensions is still pending, and DeepL has not been tested with a real key. These remain the required manual tests before release.
 
 ### Implementation notes

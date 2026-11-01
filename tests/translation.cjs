@@ -38,6 +38,31 @@ check('remote language changes update controls and replace active translations',
     assert.equal((await inspect(page)).calls.at(-1).target, 'ja');
   });
 
+check('remote settings preserve unsaved text drafts while updating clean controls',
+  '<p>Settings draft example.</p>', {}, async page => {
+    await page.evaluate(() => {
+      const ui = window.__TEST.getUi();
+      ui.fab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      ui.deeplKey.value = 'DRAFT_ONLY_FAKE_KEY:fx';
+      ui.shortcutToggle.value = 'Alt+Y';
+      ui.siteExclude.value = '.my-draft';
+      const stored = JSON.parse(window.__store['et:settings:v1']);
+      stored.showOriginal = false;
+      stored.shortcuts = { ...window.__TEST.settings.shortcuts, panel: 'Alt+P' };
+      window.__remoteStorage('et:settings:v1', JSON.stringify(stored));
+    });
+    assert.deepEqual(await page.evaluate(() => {
+      const ui = window.__TEST.getUi();
+      return [ui.deeplKey.value, ui.shortcutToggle.value, ui.siteExclude.value,
+        ui.shortcutPanel.value, ui.showOriginal.checked, window.__TEST.settings.deeplKey];
+    }), ['DRAFT_ONLY_FAKE_KEY:fx', 'Alt+Y', '.my-draft', 'Alt+P', false, '']);
+    await page.evaluate(() => window.__TEST.getUi().deeplKey.dispatchEvent(new Event('change')));
+    assert.equal(await page.evaluate(() => window.__TEST.getUi().deeplKey.value), '');
+    assert.equal(await page.evaluate(() => window.__TEST.getUi().siteExclude.value), '.my-draft');
+    await page.evaluate(() => window.__TEST.getUi().siteExclude.dispatchEvent(new Event('change')));
+    assert.equal(await page.evaluate(() => JSON.parse(window.__store['et:settings:v1']).sites['pagelingo.test'].exclude), '.my-draft');
+  });
+
 test('cache writes merge translations saved by another tab', async () => {
   const first = await fixture(browser, '<p>Unique first-tab article.</p>');
   const second = await fixture(browser, '<p>Unique second-tab article.</p>');
@@ -244,6 +269,67 @@ check('components nested inside merged prose stay visible and share its batch',
     assert.equal((await inspect(page)).calls.length, 1);
     assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelector('.et-translation').getClientRects().length > 0), true);
     assert.equal(await page.locator('#frame').evaluate(frame => frame.getBoundingClientRect().width > 0), true);
+  });
+
+check('slotted prose translates independently without changing named slot assignment',
+  '<p>Surrounding prose. <x-widget id="component">Slotted English content.' +
+  '<span slot="caption" id="caption">Named caption.</span></x-widget> End.</p>',
+  { settings: { translationOnly: true }, mock: { translations: {
+    'Slotted English content.': '插槽正文。', 'Named caption.': '插槽标题。',
+    'Component footer.': '组件页脚。',
+  } } }, async page => {
+    await page.evaluate(() => {
+      const host = document.querySelector('#component');
+      window.__componentBefore = host.innerHTML;
+      host.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><slot name="caption"></slot><p>Component footer.</p>';
+    });
+    await start(page);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(sent.includes('Slotted English content.'));
+    assert.ok(sent.includes('Named caption.'));
+    assert.equal((await inspect(page)).calls.length, 1);
+    assert.deepEqual(await page.evaluate(() => {
+      const host = document.querySelector('#component');
+      const slot = host.shadowRoot.querySelector('slot[name="caption"]');
+      const source = host.querySelector('.et-source-hidden');
+      return [slot.assignedElements()[0]?.id, getComputedStyle(source).display,
+        host.querySelector('.et-translation')?.textContent, host.getClientRects().length > 0];
+    }), ['caption', 'none', '插槽正文。', true]);
+    await page.evaluate(() => window.__TEST.stopTranslation());
+    assert.equal(await page.evaluate(() => document.querySelector('#component').innerHTML === window.__componentBefore), true);
+  });
+
+check('nonempty custom hosts remain visible when their open root initializes later',
+  '<p>Surrounding prose. <x-widget id="component">Initial light text.</x-widget></p>',
+  { settings: { translationOnly: true } }, async page => {
+    await start(page);
+    await page.evaluate(() => {
+      document.querySelector('#component').attachShadow({ mode: 'open' }).innerHTML = '<p>Late component readable text.</p>';
+    });
+    await page.waitForFunction(() => document.querySelector('#component').shadowRoot.querySelector('.et-translation'), null, { timeout: 4000 });
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelector('.et-translation').getClientRects().length > 0), true);
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Late component readable text.'));
+  });
+
+check('late open roots on native hosts are found without a manual rescan',
+  '<p>Main article.</p><div id="native-host"></div>', {}, async page => {
+    await start(page);
+    await page.evaluate(() => document.querySelector('#native-host').attachShadow({ mode: 'open' }).innerHTML = '<p>Late native component.</p>');
+    await page.waitForFunction(() => document.querySelector('#native-host').shadowRoot.querySelector('.et-translation'), null, { timeout: 4000 });
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Late native component.'));
+  });
+
+check('late native roots inside hidden prose recover their host and slotted content',
+  '<p>Surrounding prose. <span id="native-host">Initial native text.</span> End.</p>',
+  { settings: { translationOnly: true } }, async page => {
+    await start(page);
+    await page.evaluate(() => document.querySelector('#native-host').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot><p>Late native footer.</p>');
+    await page.waitForFunction(() => document.querySelector('#native-host').shadowRoot.querySelector('.et-translation'), null, { timeout: 4000 });
+    assert.equal(await page.evaluate(() => document.querySelector('#native-host').shadowRoot.querySelector('.et-translation').getClientRects().length > 0), true);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(sent.includes('Initial native text.'));
+    await page.evaluate(() => window.__TEST.stopTranslation());
+    assert.equal(await page.locator('body > p').innerHTML(), 'Surrounding prose. <span id="native-host">Initial native text.</span> End.');
   });
 
 check('paragraph picking works inside an iframe and Escape there cancels it',
