@@ -80,6 +80,224 @@ check('numeric-only labels stay local while filenames and mixed foreign text are
     ]);
   });
 
+check('paragraph picking bypasses only the selected cached translation',
+  '<main><p id="first">First translated paragraph.</p><p id="second">Second translated paragraph.</p></main>',
+  { settings: { translationOnly: true } }, async page => {
+    await start(page, 2);
+    const before = await page.evaluate(() => {
+      window.__keptTranslation = document.querySelector('#second .et-translation');
+      return window.__TEST.session.generation;
+    });
+    await page.evaluate(() => window.__TEST.getUi().shadow.querySelector('[data-action="pick-paragraph"]')?.click());
+    await page.locator('#first .et-translation').click();
+    await page.waitForTimeout(400);
+    const result = await inspect(page);
+    assert.equal(result.calls.length, 2);
+    assert.deepEqual(result.calls[1].texts, ['First translated paragraph.']);
+    assert.equal(await page.evaluate(() => document.querySelector('#second .et-translation') === window.__keptTranslation), true);
+    assert.equal(await page.evaluate(() => window.__TEST.session.generation), before);
+    assert.equal(result.translated, 2);
+  });
+
+check('paragraph picking cannot translate protected content and Escape cancels picking',
+  '<p>Ordinary page text.</p><pre id="code">PRIVATE_CODE</pre>' +
+  '<div class="notranslate" id="protected">PRIVATE_OPT_OUT</div>', {}, async page => {
+    await start(page);
+    await page.evaluate(() => window.__TEST.getUi().shadow.querySelector('[data-action="pick-paragraph"]')?.click());
+    await page.locator('#code').click();
+    await page.locator('#protected').click();
+    await page.keyboard.press('Escape');
+    await page.locator('p').click();
+    await page.waitForTimeout(300);
+    assert.equal((await inspect(page)).calls.length, 1);
+    assert.equal(await page.locator('html').getAttribute('data-et-picking'), null);
+  });
+
+check('visible rescan picks up previously missed text without replacing completed paragraphs',
+  '<p id="finished">Already completed paragraph.</p><div id="late"></div>', {}, async page => {
+    await start(page);
+    await page.evaluate(() => {
+      window.__keptTranslation = document.querySelector('#finished .et-translation');
+      const observer = window.__TEST.session.mo;
+      observer.disconnect();
+      document.querySelector('#late').innerHTML = '<p id="missed">Previously missed readable text.</p>';
+      observer.observe(document.body, {childList:true, subtree:true, characterData:true});
+      window.__TEST.getUi().shadow.querySelector('[data-action="rescan-visible"]')?.click();
+    });
+    await page.waitForTimeout(450);
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Previously missed readable text.'));
+    assert.equal(await page.evaluate(() => document.querySelector('#finished .et-translation') === window.__keptTranslation), true);
+  });
+
+check('open shadow content shares the page batch and restores original nodes',
+  '<p>Ordinary page article.</p><x-article id="component"></x-article>',
+  { settings: { translationOnly: true } }, async page => {
+    await page.evaluate(() => {
+      const root = document.querySelector('#component').attachShadow({mode:'open'});
+      root.innerHTML = '<p id="inner">Readable component article.</p><button id="action">Component action</button>';
+      window.__originalInner = root.querySelector('#inner').innerHTML;
+      root.querySelector('button').addEventListener('click', () => { window.__componentClicked = true; });
+    });
+    await start(page);
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelectorAll('.et-translation').length), 2);
+    const calls = (await inspect(page)).calls;
+    assert.equal(calls.length, 1);
+    assert.deepEqual(new Set(calls[0].texts), new Set(['Ordinary page article.', 'Readable component article.', 'Component action']));
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#component').shadowRoot.querySelector('#inner .et-source-hidden')).display), 'none');
+    await page.locator('#component').locator('button').click();
+    assert.equal(await page.evaluate(() => window.__componentClicked), true);
+    await change(page, 'translationOnly', false);
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelectorAll('.et-source-hidden').length), 0);
+    await page.evaluate(() => window.__TEST.stopTranslation());
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelector('#inner').innerHTML === window.__originalInner), true);
+  });
+
+check('shadow mutations translate new content without resubmitting completed paragraphs',
+  '<p>Main article.</p><x-feed id="component"></x-feed>', {}, async page => {
+    await page.evaluate(() => { document.querySelector('#component').attachShadow({mode:'open'}).innerHTML = '<p>Initial component text.</p>'; });
+    await start(page);
+    assert.equal((await inspect(page)).calls[0].texts.includes('Initial component text.'), true);
+    await page.evaluate(() => document.querySelector('#component').shadowRoot.insertAdjacentHTML
+      ? document.querySelector('#component').shadowRoot.insertAdjacentHTML('beforeend', '<p>New component text.</p>')
+      : (() => { const p = document.createElement('p'); p.textContent = 'New component text.'; document.querySelector('#component').shadowRoot.append(p); })());
+    await page.waitForFunction(() => document.querySelector('#component').shadowRoot.querySelectorAll('.et-translation').length === 2, null, {timeout:4000});
+    assert.equal((await inspect(page)).calls.flatMap(call => call.texts).filter(text => text === 'Initial component text.').length, 1);
+  });
+
+check('shadow hosts respect outer exclusions and slotted fallback text is not submitted',
+  '<p>Main article.</p><x-widget id="excluded" class="comments"></x-widget>' +
+  '<x-widget id="slotted"><span>Visible slotted content.</span></x-widget>', {}, async page => {
+    await change(page, 'siteExclude', '.comments');
+    await page.evaluate(() => {
+      document.querySelector('#excluded').attachShadow({mode:'open'}).innerHTML = '<p>PRIVATE_EXCLUDED_COMPONENT</p>';
+      document.querySelector('#slotted').attachShadow({mode:'open'}).innerHTML = '<slot>PRIVATE_HIDDEN_FALLBACK</slot><p>Component footer.</p>';
+    });
+    await start(page);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(sent.includes('Component footer.'));
+    assert.ok(sent.includes('Visible slotted content.'));
+    assert.ok(!sent.some(text => text.includes('PRIVATE_')));
+  });
+
+check('same-origin iframe text and hints share the parent batch and restore correctly',
+  '<p>Parent article.</p><iframe id="frame" srcdoc="<p id=inside>Embedded readable article.</p><input placeholder=Search value=PRIVATE_FORM>"></iframe>',
+  {settings:{translationOnly:true}}, async page => {
+    await start(page);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(sent.includes('Embedded readable article.'));
+    assert.ok(sent.includes('Search'));
+    assert.ok(!sent.some(text => text.includes('PRIVATE_FORM')));
+    assert.equal((await inspect(page)).calls.length, 1);
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.contentDocument.querySelectorAll('.et-translation').length), 1);
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.contentWindow.getComputedStyle(frame.contentDocument.querySelector('.et-source-hidden')).display), 'none');
+    await page.evaluate(() => window.__TEST.stopTranslation());
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.contentDocument.querySelector('input').getAttribute('placeholder')), 'Search');
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.contentDocument.querySelector('#inside').innerHTML), 'Embedded readable article.');
+  });
+
+check('iframe reloads and removals release the old document targets',
+  '<p>Parent article.</p><iframe id="frame" srcdoc="<p>Old embedded article.</p>"></iframe>', {}, async page => {
+    await start(page);
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Old embedded article.'));
+    await page.locator('#frame').evaluate(frame => {
+      window.__oldFrameDoc = frame.contentDocument;
+      frame.srcdoc = '<p>Replacement embedded article.</p>';
+    });
+    await page.waitForFunction(() => document.querySelector('#frame').contentDocument.querySelector('.et-translation')?.textContent.includes('Replacement embedded article.'), null, {timeout:4000});
+    assert.equal(await page.evaluate(() => Array.from(window.__TEST.session.elements).some(target =>
+      (target.element || target).ownerDocument === window.__oldFrameDoc)), false);
+    await page.locator('#frame').evaluate(frame => { window.__removedFrameDoc = frame.contentDocument; frame.remove(); });
+    await page.waitForTimeout(1400);
+    assert.equal(await page.evaluate(() => Array.from(window.__TEST.session.elements).some(target =>
+      (target.element || target).ownerDocument === window.__removedFrameDoc)), false);
+  });
+
+check('nested regions outside a large page viewport are not submitted',
+  paragraphs(180) + '<x-widget id="far"></x-widget><iframe id="frame" srcdoc="<p>Far embedded text.</p>"></iframe>',
+  {}, async page => {
+    await page.evaluate(() => { document.querySelector('#far').attachShadow({mode:'open'}).innerHTML = '<p>Far component text.</p>'; });
+    await start(page);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(!sent.includes('Far component text.'));
+    assert.ok(!sent.includes('Far embedded text.'));
+    await page.locator('#frame').scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => document.querySelector('#frame').contentDocument.querySelector('.et-translation'), null, {timeout:4000});
+  });
+
+check('inaccessible frames and protected outer hosts are skipped safely',
+  '<p>Public article.</p><iframe sandbox srcdoc="<p>PRIVATE_SANDBOX_TEXT</p>"></iframe>' +
+  '<div hidden><x-widget id="hidden-component"></x-widget></div>', {}, async page => {
+    await page.evaluate(() => { document.querySelector('#hidden-component').attachShadow({mode:'open'}).innerHTML = '<p>PRIVATE_HIDDEN_COMPONENT</p>'; });
+    await start(page);
+    assert.deepEqual((await inspect(page)).calls.flatMap(call => call.texts), ['Public article.']);
+  });
+
+check('components nested inside merged prose stay visible and share its batch',
+  '<main><p id="merged">Surrounding prose. <span><x-widget id="component"></x-widget></span>' +
+  '<iframe id="frame" srcdoc="<p>Nested embedded prose.</p>"></iframe></p></main>',
+  {settings:{translationOnly:true}}, async page => {
+    await page.evaluate(() => { document.querySelector('#component').attachShadow({mode:'open'}).innerHTML = '<p>Nested component prose.</p>'; });
+    await start(page);
+    const sent = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(sent.includes('Nested component prose.'));
+    assert.ok(sent.includes('Nested embedded prose.'));
+    assert.equal((await inspect(page)).calls.length, 1);
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelector('.et-translation').getClientRects().length > 0), true);
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.getBoundingClientRect().width > 0), true);
+  });
+
+check('paragraph picking works inside an iframe and Escape there cancels it',
+  '<p>Parent paragraph.</p><iframe id="frame" srcdoc="<p>Embedded paragraph to retry.</p>"></iframe>', {}, async page => {
+    await start(page);
+    assert.ok((await inspect(page)).calls[0].texts.includes('Embedded paragraph to retry.'));
+    await page.evaluate(() => window.__TEST.getUi().shadow.querySelector('[data-action="pick-paragraph"]').click());
+    await page.frameLocator('#frame').locator('.et-translation').click();
+    await page.waitForTimeout(400);
+    assert.deepEqual((await inspect(page)).calls[1].texts, ['Embedded paragraph to retry.']);
+    await page.evaluate(() => window.__TEST.getUi().shadow.querySelector('[data-action="pick-paragraph"]').click());
+    await page.keyboard.press('Escape');
+    await page.locator('body > p').click();
+    await page.waitForTimeout(300);
+    assert.equal((await inspect(page)).calls.length, 2);
+  });
+
+check('stopping nested work aborts the shared request and releases content roots',
+  '<p>Parent pending paragraph.</p><x-widget id="component"></x-widget>' +
+  '<iframe id="frame" srcdoc="<p>Pending embedded paragraph.</p>"></iframe>',
+  {mock:{latencyMs:600}}, async page => {
+    await page.evaluate(() => { document.querySelector('#component').attachShadow({mode:'open'}).innerHTML = '<p>Pending component paragraph.</p>'; window.__TEST.startTranslation(); });
+    await page.waitForFunction(() => window.__calls.length > 0);
+    assert.ok((await inspect(page)).calls[0].texts.includes('Pending component paragraph.'));
+    await page.evaluate(() => window.__TEST.stopTranslation());
+    await page.waitForTimeout(650);
+    assert.equal(await page.evaluate(() => window.__TEST.session.contentRoots.size), 0);
+    assert.equal(await page.evaluate(() => window.__TEST.session.contentFrames.size), 0);
+    assert.equal(await page.evaluate(() => document.querySelector('#component').shadowRoot.querySelectorAll('.et-translation').length), 0);
+    assert.equal(await page.locator('#frame').evaluate(frame => frame.contentDocument.querySelectorAll('.et-translation').length), 0);
+    assert.equal((await inspect(page)).calls[0].aborted, true);
+  });
+
+check('component language metadata keeps marked Chinese local but translates mixed labels',
+  '<p>Main article.</p><x-widget id="component" lang="zh-CN"></x-widget>', {}, async page => {
+    await page.evaluate(() => { document.querySelector('#component').attachShadow({mode:'open'}).innerHTML = '<p>已经是简体中文。</p><p>高级 Advanced settings</p>'; });
+    await start(page);
+    assert.deepEqual((await inspect(page)).calls.flatMap(call => call.texts), ['Main article.', '高级 Advanced settings']);
+  });
+
+check('unrelated remote changes do not restart a manually stopped automatic site',
+  '<p>Automatic site article.</p>', {settings:{sites:{'pagelingo.test':{auto:true}}}}, async page => {
+    await idle(page, 1);
+    await page.evaluate(() => {
+      window.__TEST.stopTranslation();
+      const stored = JSON.parse(window.__store['et:settings:v1']);
+      stored.sites['other.example'] = {auto:true, exclude:'.ads'};
+      window.__remoteStorage('et:settings:v1', JSON.stringify(stored));
+    });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.__TEST.session.active), false);
+    assert.equal((await inspect(page)).translated, 0);
+  });
+
 function check(name, html, config, callback) {
   test(name, { timeout: 15000 }, async () => {
     const context = await fixture(browser, html, config);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PageLingo — 双语网页翻译
 // @namespace    https://github.com/qinmuran0316/PageLingo
-// @version      0.10.0
+// @version      0.11.0
 // @description  PageLingo：将英文、日文、韩文等网页内容快速翻译成中文，支持中英日韩多种语言和划词翻译
 // @author       qinmuran0316
 // @license      MIT
@@ -35,7 +35,7 @@
   if (window.__EDGE_TRANSLATOR_LOADED__) return;
   window.__EDGE_TRANSLATOR_LOADED__ = true;
 
-  const VERSION = '0.10.0';
+  const VERSION = '0.11.0';
   const HOST_ID = 'et-translator-host';
   const STYLE_ID = 'et-page-style';
   const SETTINGS_KEY = 'et:settings:v1';
@@ -129,6 +129,7 @@
     'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TD', 'TH', 'DD', 'DT',
     'BLOCKQUOTE', 'FIGCAPTION', 'CAPTION', 'LABEL',
   ]);
+  const CONTENT_SKIP_SELECTOR = SKIP_CLOSEST_SELECTOR.split(',').filter(value => value !== 'iframe').join(',');
   const INTERACTIVE_SELECTOR = 'a,button,input,select,textarea,summary,[role="button"],[role="tab"],[role="menuitem"]';
   const PAGE_CHROME_SELECTOR = 'nav,header,aside,footer,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"]';
   const INLINE_ORIGIN_TAGS = new Set([
@@ -615,7 +616,7 @@
     else if (session.active && requestChanged) restartTranslation();
     else if (session.active && (previous.translationOnly !== settings.translationOnly ||
       previous.showOriginal !== settings.showOriginal)) updateTranslationDisplay();
-    else if (!session.active && site.auto && !site.disabled && !document.hidden) startTranslation();
+    else if (!session.active && site.auto && !site.disabled && (!oldSite.auto || oldSite.disabled) && !document.hidden) startTranslation();
     syncSettingsToUi();
     syncUi();
   }
@@ -692,7 +693,7 @@
     if (!el || el.nodeType !== 1) return false;
     const selector = siteExcludeParts().selector;
     if (!selector) return false;
-    try { return el.matches(selector) || !!el.closest(selector); }
+    try { return !!closestAcrossRoots(el, selector); }
     catch (_) { return false; }
   }
 
@@ -1314,6 +1315,10 @@
     sourceWrappers: new Set(),
     textRuns: new Set(),
     attributeTargets: new Set(),
+    contentRoots: new Map(),
+    contentHosts: new Set(),
+    contentFrames: new Map(),
+    contentTimer: 0,
     stats: { total: 0, done: 0, failed: 0 },
   };
 
@@ -1331,7 +1336,7 @@
   function withMutationPaused(task) {
     if (mutationPauseDepth) return task();
     mutationPauseDepth += 1;
-    const shouldResume = !!(session.mo && session.active && document.body);
+    const shouldResume = !!(session.mo && session.active);
     let pending = [];
     if (shouldResume) {
       pending = session.mo.takeRecords();
@@ -1341,8 +1346,8 @@
       return task();
     } finally {
       mutationPauseDepth -= 1;
-      if (shouldResume && session.mo && session.active && document.body) {
-        try { session.mo.observe(document.body, MUTATION_OBSERVER_OPTIONS); } catch (err) { /* ignore */ }
+      if (shouldResume && session.mo && session.active) {
+        resumeContentObservation();
         if (pending.length) handleMutations(pending);
       }
     }
@@ -1366,8 +1371,8 @@
   }
 
   function attributeProtected(el) {
-    return !!el.closest('pre,code,kbd,samp,[contenteditable],[translate="no"],.notranslate,[inert]') ||
-      !!el.closest(SITE_SKIP_SELECTOR) || isSiteExcluded(el);
+    return !!closestAcrossRoots(el, 'pre,code,kbd,samp,[contenteditable],[translate="no"],.notranslate,[inert]') ||
+      !!closestAcrossRoots(el, SITE_SKIP_SELECTOR) || isSiteExcluded(el);
   }
 
   // Attribute targets share batching, deduplication, caching, cancellation and
@@ -1414,7 +1419,51 @@
     return target instanceof AttributeTextTarget ? target.element : target;
   }
 
+  function contentParent(el) {
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode();
+    if (root.host) return root.host;
+    try { return el.ownerDocument?.defaultView?.frameElement || null; }
+    catch (_) { return null; }
+  }
+
+  function closestAcrossRoots(el, selector) {
+    let node = el;
+    while (node && node.nodeType === 1) {
+      const found = node.closest(selector);
+      if (found) return found;
+      const root = node.getRootNode();
+      node = root.host || contentParent(root.documentElement || node.ownerDocument.documentElement);
+    }
+    return null;
+  }
+
+  function isContentConnected(target) {
+    const el = sourceElement(target);
+    if (!el || !el.isConnected) return false;
+    let doc = el.nodeType === 9 ? el : el.ownerDocument;
+    while (doc && doc !== document) {
+      try {
+        const frame = doc.defaultView?.frameElement;
+        if (!frame || !frame.isConnected || frame.contentDocument !== doc) return false;
+        doc = frame.ownerDocument;
+      } catch (_) { return false; }
+    }
+    return doc === document;
+  }
+
+  function contentBoundaryAllowed(el) {
+    if (!isContentConnected(el) || closestAcrossRoots(el, CONTENT_SKIP_SELECTOR) ||
+      closestAcrossRoots(el, SITE_SKIP_SELECTOR) || isSiteExcluded(el)) return false;
+    const context = textContext();
+    for (let parent = el; parent; parent = contentParent(parent)) {
+      if (hiddenStyle(readStyle(parent, context)) || insideClosedDetails(parent)) return false;
+    }
+    return true;
+  }
+
   function resetSessionState() {
+    clearContentRoots();
     cancelScan();
     cancelCleanup();
     if (session.renderFrame) cancelAnimationFrame(session.renderFrame);
@@ -1462,6 +1511,10 @@
     });
   }
 
+  function preservesComponent(el) {
+    return !!el.shadowRoot || (el.localName.includes('-') && !normalizeText(el.textContent));
+  }
+
   function wrapSourceContent(el) {
     const existing = Array.from(el.children).filter(child => session.sourceWrappers.has(child));
     if (existing.length) return existing;
@@ -1478,11 +1531,12 @@
         // Preserve media, controls and explicitly untranslated parts. Inline
         // code is protected with a token and restored inside the translation,
         // so it can be hidden here without losing its position in the sentence.
-        if (child.nodeType === 1 && (child.matches(SOURCE_PRESERVE_SELECTOR) || isSiteExcluded(child))) {
+        if (child.nodeType === 1 && (child.matches(SOURCE_PRESERVE_SELECTOR) || isSiteExcluded(child) || preservesComponent(child))) {
           wrapper = null;
           continue;
         }
-        if (child.nodeType === 1 && (child.querySelector(SOURCE_PRESERVE_SELECTOR) || hasExcludedDescendant(child))) {
+        if (child.nodeType === 1 && (child.querySelector(SOURCE_PRESERVE_SELECTOR) || hasExcludedDescendant(child) ||
+          Array.from(child.querySelectorAll('*')).some(preservesComponent))) {
           wrapper = null;
           wrappers.push(...wrapSourceContent(child));
           continue;
@@ -1592,7 +1646,7 @@
   function readStyle(el, context) {
     let style = context.styles.get(el);
     if (!style) {
-      try { style = getComputedStyle(el); } catch (err) { return null; }
+      try { style = (el.ownerDocument.defaultView || window).getComputedStyle(el); } catch (err) { return null; }
       context.styles.set(el, style);
     }
     return style;
@@ -1618,6 +1672,7 @@
   function extractNodeText(node, context = textContext()) {
     if (node.nodeType === 3) return node.nodeValue || '';
     if (node.nodeType !== 1) return '';
+    if (node.tagName === 'SLOT' && node.assignedNodes().length) return '';
     const originalWrapper = session.sourceWrappers.has(node);
     if (PROTECTED_INLINE_TAGS.has(node.tagName) && !node.closest('pre')) {
       const index = context.protectedNodes.length;
@@ -1708,7 +1763,7 @@
     if (value.length < 1 || !/\p{L}/u.test(value)) return false;
     // A Chinese document may contain untranslated English/Japanese/Korean UI.
     // Language metadata alone must never discard those foreign-script words.
-    const langNode = el && el.closest('[lang]');
+    const langNode = el && closestAcrossRoots(sourceElement(el), '[lang]');
     const lang = langNode ? (langNode.getAttribute('lang') || '').toLowerCase().replace(/_/g, '-') : '';
     const target = settings.targetLang;
     const foreignScript = /[^\p{Script=Han}\p{Script=Common}\p{Script=Inherited}]/u.test(value);
@@ -1719,9 +1774,9 @@
 
   function isEligibleTextBlock(el, context) {
     if (!el || !el.isConnected || !el.tagName) return false;
-    if (el === document.body || el === document.documentElement) return false;
+    if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) return false;
     if (el.closest('#' + HOST_ID + ',.et-translation')) return false;
-    if (el.closest(SKIP_CLOSEST_SELECTOR) || el.closest(SITE_SKIP_SELECTOR) || isSiteExcluded(el)) return false;
+    if (closestAcrossRoots(el, CONTENT_SKIP_SELECTOR) || closestAcrossRoots(el, SITE_SKIP_SELECTOR) || isSiteExcluded(el)) return false;
     const state = elementStates.get(el);
     if (state && ['done', 'queued', 'active'].includes(state.status)) return false;
     return isWorthTranslating(getSourceText(el, context), el);
@@ -1745,9 +1800,9 @@
   function* attributeCandidates(el, context) {
     if (el.closest('#' + HOST_ID + ',.et-translation,.et-source-hidden,pre,code,kbd,samp,' +
       '[contenteditable],[translate="no"],.notranslate,[hidden],[aria-hidden="true"],[inert]') ||
-      el.closest(SITE_SKIP_SELECTOR) || isSiteExcluded(el) || hiddenStyle(readStyle(el, context)) || insideClosedDetails(el)) return;
+      attributeProtected(el) || hiddenStyle(readStyle(el, context)) || insideClosedDetails(el)) return;
     if (el.matches('input[type="password"],input[type="hidden"]')) return;
-    for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    for (let parent = contentParent(el); parent; parent = contentParent(parent)) {
       if (hiddenStyle(readStyle(parent, context))) return;
     }
     const names = ['title', 'aria-label'];
@@ -1769,7 +1824,8 @@
   }
 
   function textRun(node) {
-    if (!node.parentElement || !isWorthTranslating(node.nodeValue, node.parentElement)) return null;
+    const parent = node.parentElement || node.parentNode?.host;
+    if (!parent || !isWorthTranslating(node.nodeValue, parent)) return null;
     const run = document.createElement('span');
     run.className = 'et-text-run';
     withMutationPaused(() => {
@@ -1784,25 +1840,29 @@
     if (isEligibleTextBlock(el, context)) yield el;
     // A sentence may merge inline descendants while their attributes need
     // independent targets, including options whose visible label is implicit.
-    for (const child of el.querySelectorAll('[title],[aria-label],input,textarea,img,area,select,option,optgroup')) {
-      yield* attributeCandidates(child, context);
+    for (const child of el.querySelectorAll('*')) {
+      yield null;
+      if (child.shadowRoot || child.tagName === 'IFRAME' || child.localName.includes('-')) discoverContentRoots(child);
+      if (child.matches('[title],[aria-label],input,textarea,img,area,select,option,optgroup')) yield* attributeCandidates(child, context);
     }
   }
 
   function* candidateSteps(root) {
     const base = root && root.nodeType === 9 ? (root.body || root.documentElement) : root;
-    if (!base || !base.isConnected || base.nodeType !== 1) return;
-    if (base.closest('#' + HOST_ID + ',.et-translation,.et-source-hidden')) return;
+    if (!base || !isContentConnected(base) || ![1, 11].includes(base.nodeType)) return;
+    if (base.nodeType === 1 && base.closest('#' + HOST_ID + ',.et-translation,.et-source-hidden')) return;
     const context = textContext();
-    for (let ancestor = base; ancestor; ancestor = ancestor.parentElement) {
+    for (let ancestor = base.nodeType === 11 ? base.host : base; ancestor; ancestor = contentParent(ancestor)) {
       if (hiddenStyle(readStyle(ancestor, context))) return;
     }
-    const skipped = el => !!el.closest(SKIP_CLOSEST_SELECTOR) || !!el.closest(SITE_SKIP_SELECTOR) || isSiteExcluded(el);
+    const skipped = el => !!closestAcrossRoots(el, CONTENT_SKIP_SELECTOR) ||
+      !!closestAcrossRoots(el, SITE_SKIP_SELECTOR) || isSiteExcluded(el);
 
     function* childrenOf(el) {
-      const summary = el.matches('details:not([open])') ? el.querySelector(':scope > summary') : null;
+      const closed = el.nodeType === 1 && el.matches('details:not([open])');
+      const summary = closed ? el.querySelector(':scope > summary') : null;
       for (const child of Array.from(el.childNodes)) {
-        if (el.matches('details:not([open])') && child !== summary) continue;
+        if (closed && child !== summary) continue;
         if (child.nodeType === 1) yield* visit(child);
         else if (child.nodeType === 3) {
           const run = textRun(child);
@@ -1817,15 +1877,21 @@
       const style = readStyle(el, context);
       if (hiddenStyle(style)) return;
       yield* attributeCandidates(el, context);
+      if (el.tagName === 'IFRAME') { discoverContentRoots(el); return; }
       if (skipped(el)) {
         if (el.matches('select')) {
           for (const option of el.querySelectorAll('option,optgroup')) yield* attributeCandidates(option, context);
         }
         return;
       }
+      discoverContentRoots(el);
+      if (el.tagName === 'SLOT' && el.assignedNodes().length) return;
       const previous = elementStates.get(el);
-      if (previous && ['done', 'queued', 'active'].includes(previous.status)) return;
-      if (el === document.body || el === document.documentElement) {
+      if (previous && ['done', 'queued', 'active'].includes(previous.status)) {
+        yield* textBlockCandidate(el, context);
+        return;
+      }
+      if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) {
         yield* childrenOf(el);
         return;
       }
@@ -1886,7 +1952,8 @@
       // Include inline siblings and loose text around block children as well.
       yield* childrenOf(el);
     }
-    yield* visit(base);
+    if (base.nodeType === 11) yield* childrenOf(base);
+    else yield* visit(base);
   }
 
   function collectCandidates(root) {
@@ -1916,9 +1983,28 @@
   }
 
   function isInViewport(el) {
-    const rect = el.getBoundingClientRect();
-    return rect.bottom > -VIEWPORT_MARGIN_PX && rect.top < innerHeight + VIEWPORT_MARGIN_PX &&
-      rect.right > 0 && rect.left < innerWidth;
+    let rect = el.getBoundingClientRect();
+    let doc = sourceElement(el).ownerDocument;
+    while (doc) {
+      const view = doc.defaultView;
+      if (!view || rect.bottom <= 0 || rect.top >= view.innerHeight || rect.right <= 0 || rect.left >= view.innerWidth) return false;
+      if (doc === document) return true;
+      try {
+        const frame = view.frameElement;
+        if (!frame || !isContentConnected(frame)) return false;
+        const bounds = frame.getBoundingClientRect();
+        const scaleX = frame.offsetWidth ? bounds.width / frame.offsetWidth : 1;
+        const scaleY = frame.offsetHeight ? bounds.height / frame.offsetHeight : 1;
+        rect = {
+          top: bounds.top + (Math.max(0, rect.top) + frame.clientTop) * scaleY,
+          bottom: bounds.top + (Math.min(view.innerHeight, rect.bottom) + frame.clientTop) * scaleY,
+          left: bounds.left + (Math.max(0, rect.left) + frame.clientLeft) * scaleX,
+          right: bounds.left + (Math.min(view.innerWidth, rect.right) + frame.clientLeft) * scaleX,
+        };
+        doc = frame.ownerDocument;
+      } catch (_) { return false; }
+    }
+    return false;
   }
 
   function switchToViewportMode() {
@@ -2003,6 +2089,7 @@
         session.scanRoots.delete(job.root);
       } else if (next.value) {
         const el = next.value;
+        if (job.visibleOnly && !isInViewport(el)) continue;
         if (observed.has(el) || !el.isConnected) continue;
         observed.add(el);
         session.scanStats.candidates += 1;
@@ -2047,12 +2134,12 @@
     );
   }
 
-  function observeCandidates(root) {
+  function observeCandidates(root, visibleOnly = false) {
     if (!session.active) return;
     if (session.scanMode === 'viewport') ensureIntersectionObserver();
     if (!root || session.scanRoots.has(root)) return;
     session.scanRoots.add(root);
-    session.scanJobs.push({ root, iterator: candidateSteps(root) });
+    session.scanJobs.push({ root, iterator: candidateSteps(root), visibleOnly });
     if (!session.scanHandle && !document.hidden) session.scanHandle = postScanTask(runScanSlice);
   }
 
@@ -2229,13 +2316,14 @@
   function handleMutations(records) {
     if (!session.active) return;
     for (const record of records) {
-      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+      const target = record.target.nodeType === 1 ? record.target : record.target.parentElement || record.target.host;
       if (!target || target.closest('.et-translation,#' + HOST_ID)) continue;
       const attributes = attributeOwners.get(target);
       if (attributes) for (const entry of attributes.values()) scheduleRecheck(entry);
       const stateful = findStatefulAncestor(target);
       if (stateful) scheduleRecheck(stateful);
       if (record.type === 'childList') {
+        if (record.target.nodeType === 11) pendingScanRoots.add(record.target);
         for (const node of record.removedNodes) queueDetachedCleanup(node);
         if (!stateful && (record.removedNodes.length ||
           Array.from(record.addedNodes).some(node => node.nodeType === 3))) {
@@ -2253,7 +2341,10 @@
         if (root) pendingScanRoots.add(root);
       } else if (record.type === 'attributes') {
         for (const el of session.elements) {
-          if (el !== target && target.contains(sourceElement(el))) scheduleRecheck(el);
+          if (el === target) continue;
+          for (let parent = sourceElement(el); parent; parent = contentParent(parent)) {
+            if (parent === target) { scheduleRecheck(el); break; }
+          }
         }
         if (!isOwnNode(target)) {
           const root = mutationRoot(target);
@@ -2261,13 +2352,133 @@
         }
       }
     }
+    if (records.some(record => record.type === 'childList' && record.removedNodes.length || record.type === 'attributes')) pruneContentRoots();
     if (pendingScanRoots.size) scheduleScan();
+  }
+
+  function resumeContentObservation() {
+    if (!session.mo || !session.active) return;
+    for (const root of session.contentRoots.keys()) {
+      const target = root.nodeType === 9 ? root.body : root;
+      if (!target || !isContentConnected(target)) continue;
+      try { session.mo.observe(target, MUTATION_OBSERVER_OPTIONS); } catch (_) { /* A frame may be navigating. */ }
+    }
+  }
+
+  function onContentKeydown(event) {
+    if (event.key === 'Escape' && pickingParagraph) cancelParagraphPicker();
+  }
+
+  function registerContentRoot(root, boundary = null) {
+    if (!session.active || session.contentRoots.has(root) || !isContentConnected(root)) return;
+    if (boundary && !contentBoundaryAllowed(boundary)) return;
+    session.contentRoots.set(root, { boundary });
+    injectPageStyle(root);
+    if (root.nodeType === 9 && root !== document) {
+      root.addEventListener('click', onParagraphPick, true);
+      root.addEventListener('pointerover', onParagraphPick, true);
+      root.addEventListener('keydown', onContentKeydown, true);
+    }
+    if (!mutationPauseDepth) resumeContentObservation();
+    observeCandidates(root);
+  }
+
+  function discoverContentRoots(el) {
+    if (!session.active || isOwnNode(el)) return;
+    if (el.tagName === 'IFRAME') {
+      if (!contentBoundaryAllowed(el)) return;
+      if (!session.contentFrames.has(el)) {
+        const onLoad = () => { pruneContentRoots(); discoverContentRoots(el); };
+        session.contentFrames.set(el, onLoad);
+        el.addEventListener('load', onLoad);
+      }
+      try {
+        const doc = el.contentDocument;
+        if (doc && doc.body) registerContentRoot(doc, el);
+      } catch (_) { /* Cross-origin and sandboxed documents are intentionally skipped. */ }
+      return;
+    }
+    if (el.shadowRoot) {
+      session.contentHosts.delete(el);
+      registerContentRoot(el.shadowRoot, el);
+    } else if (el.localName.includes('-')) {
+      session.contentHosts.add(el);
+    }
+  }
+
+  function removeContentRootListeners(root) {
+    if (root.nodeType !== 9 || root === document) return;
+    root.removeEventListener('click', onParagraphPick, true);
+    root.removeEventListener('pointerover', onParagraphPick, true);
+    root.removeEventListener('keydown', onContentKeydown, true);
+  }
+
+  let pruningContentRoots = false;
+  function pruneContentRoots() {
+    if (pruningContentRoots || !session.active) return;
+    pruningContentRoots = true;
+    try {
+      withMutationPaused(() => {
+        for (const [root, { boundary }] of Array.from(session.contentRoots)) {
+          if (root === document || (isContentConnected(root) && (!boundary || contentBoundaryAllowed(boundary)))) continue;
+          session.contentRoots.delete(root);
+          session.scanRoots.delete(root);
+          session.scanJobs = session.scanJobs.filter(job => job.root !== root);
+          removeContentRootListeners(root);
+          const belongs = el => root.nodeType === 9 ? el.ownerDocument === root : el.getRootNode() === root;
+          for (const target of Array.from(session.elements)) {
+            if (!belongs(sourceElement(target))) continue;
+            const state = elementStates.get(target);
+            if (state) removeTranslationNode(state.translationEl);
+            if (target instanceof AttributeTextTarget) target.restore();
+            session.elements.delete(target);
+            session.attributeTargets.delete(target);
+            session.failedElements.delete(target);
+            session.renderQueue.delete(target);
+            if (session.renderRound) session.renderRound.delete(target);
+            if (session.io) { try { session.io.unobserve(sourceElement(target)); } catch (_) { /* ignore */ } }
+            elementStates.delete(target);
+            observed.delete(target);
+            attributeOwners.delete(sourceElement(target));
+          }
+          for (const run of Array.from(session.textRuns)) {
+            if (!belongs(run)) continue;
+            session.textRuns.delete(run);
+            unwrapSourceWrapper(run);
+          }
+        }
+        for (const [frame, onLoad] of session.contentFrames) {
+          if (isContentConnected(frame) && contentBoundaryAllowed(frame)) continue;
+          frame.removeEventListener('load', onLoad);
+          session.contentFrames.delete(frame);
+        }
+        for (const host of session.contentHosts) if (!isContentConnected(host)) session.contentHosts.delete(host);
+      });
+    } finally { pruningContentRoots = false; }
+    scheduleRenderCommit();
+  }
+
+  function clearContentRoots() {
+    if (session.contentTimer) clearInterval(session.contentTimer);
+    session.contentTimer = 0;
+    for (const root of session.contentRoots.keys()) removeContentRootListeners(root);
+    for (const [frame, onLoad] of session.contentFrames) frame.removeEventListener('load', onLoad);
+    session.contentRoots.clear();
+    session.contentFrames.clear();
+    session.contentHosts.clear();
   }
 
   function ensureMutationObserver() {
     if (session.mo || !document.body || typeof MutationObserver !== 'function') return;
     session.mo = new MutationObserver(handleMutations);
-    session.mo.observe(document.body, MUTATION_OBSERVER_OPTIONS);
+    session.contentRoots.set(document, { boundary: null });
+    resumeContentObservation();
+    session.contentTimer = setInterval(() => {
+      if (!session.active || document.hidden) return;
+      pruneContentRoots();
+      for (const host of session.contentHosts) discoverContentRoots(host);
+      for (const frame of session.contentFrames.keys()) discoverContentRoots(frame);
+    }, 1200);
   }
 
   function startUrlWatcher() {
@@ -2592,7 +2803,7 @@
     if (!deferRender) renderElement(el, state);
   }
 
-  function enqueueElement(el) {
+  function enqueueElement(el, forceFresh = false) {
     if (!session.active || !el || !el.isConnected) return;
     if (el.closest('.et-translation,#' + HOST_ID)) return;
     const previous = elementStates.get(el);
@@ -2616,6 +2827,7 @@
       results: new Array(chunks.length),
       providers: new Array(chunks.length),
       targetLang: settings.targetLang,
+      forceFresh,
       scope: cacheScope(),
       protectedNodes: payload.protectedNodes.map(node => node.cloneNode(true)),
       layout: null,
@@ -2633,7 +2845,7 @@
     if (session.renderRound && session.renderRound.has(el)) session.renderRound.set(el, state);
 
     for (let index = 0; index < chunks.length; index += 1) {
-      const cached = cacheGet(state.targetLang, chunks[index], state.scope);
+      const cached = !forceFresh && cacheGet(state.targetLang, chunks[index], state.scope);
       if (cached) {
         state.results[index] = cached.translation;
         state.providers[index] = cached.provider;
@@ -2778,7 +2990,8 @@
     const pendingMap = session.pendingTexts;
     const owners = [];
     const promises = batch.texts.map(text => {
-      const cached = cacheGet(targetLang, text, scope);
+      const fresh = batch.jobs.some(job => job.text === text && job.state.forceFresh);
+      const cached = !fresh && cacheGet(targetLang, text, scope);
       if (cached) return Promise.resolve(cached);
       const key = cacheKey(targetLang, text, scope);
       let entry = pendingMap.get(key);
@@ -2895,6 +3108,38 @@
     schedulePump(0);
   }
 
+  function retryElement(el) {
+    if (!session.active || !el || el === el.ownerDocument.body || el === el.ownerDocument.documentElement ||
+      !contentBoundaryAllowed(el)) return false;
+    const previous = elementStates.get(el);
+    if (previous && ['queued', 'active'].includes(previous.status)) return false;
+    if (!isWorthTranslating(getSourceText(el), el)) return false;
+    if (!previous && !el.matches(INTERACTIVE_SELECTOR) && el.querySelector(INTERACTIVE_SELECTOR)) return false;
+    if (previous) {
+      removeTranslationNode(previous.translationEl);
+      session.renderQueue.delete(el);
+      session.failedElements.delete(el);
+      session.stats.total = Math.max(0, session.stats.total - previous.chunks.length);
+      session.stats.done = Math.max(0, session.stats.done - previous.results.filter(Boolean).length);
+      session.stats.failed = Math.max(0, session.stats.failed - previous.failedParts.size);
+      elementStates.delete(el);
+    }
+    changeGuard.delete(el);
+    enqueueElement(el, true);
+    schedulePump(0);
+    return true;
+  }
+
+  function rescanVisible() {
+    if (!session.active) { startTranslation(); return; }
+    for (const el of Array.from(session.failedElements)) {
+      if (el instanceof AttributeTextTarget || !isInViewport(el)) continue;
+      retryElement(el);
+    }
+    for (const root of session.contentRoots.keys()) observeCandidates(root, true);
+    reportStatus({ kind: 'working', message: '正在补译当前屏幕，已完成的段落保持不变…' });
+  }
+
   // ---------------------------------------------------------------------------
   // 启停与生命周期
   // ---------------------------------------------------------------------------
@@ -2932,6 +3177,7 @@
   function stopTranslation(reason) {
     if (!session.active) return;
     session.active = false;
+    cancelParagraphPicker();
     session.generation += 1;
     if (session.controller) session.controller.abort();
     session.controller = null;
@@ -3021,12 +3267,15 @@
   // 页面译文样式
   // ---------------------------------------------------------------------------
 
-  function injectPageStyle() {
-    if (document.getElementById(STYLE_ID)) return;
-    const style = document.createElement('style');
+  function injectPageStyle(root = document) {
+    if (root.querySelector('#' + STYLE_ID)) return;
+    const doc = root.nodeType === 9 ? root : root.ownerDocument;
+    const style = doc.createElement('style');
     style.id = STYLE_ID;
     style.textContent = `
 .et-source-hidden { display: none !important; }
+[data-et-pick-target] { outline: 2px solid #3b82f6 !important; outline-offset: 2px !important; cursor: crosshair !important; }
+:root[data-et-picking="true"] * { cursor: crosshair !important; }
 .et-translation {
   display: block !important;
   margin: .35em 0 .55em !important;
@@ -3078,7 +3327,7 @@ h6 > .et-translation[data-mode="only"] {
   .et-translation { border-left-color: rgba(110,160,255,.7) !important; }
 }
 `;
-    (document.head || document.documentElement).appendChild(style);
+    (root.nodeType === 9 ? root.head || root.documentElement : root).appendChild(style);
   }
 
   // ---------------------------------------------------------------------------
@@ -3286,6 +3535,8 @@ details.more[open] summary { margin-bottom: 8px; }
 
   let ui = null;
   let panelOpen = false;
+  let pickingParagraph = false;
+  let paragraphHighlight = null;
   let selectionText = '';
   let selectionResult = '';
   let selectionAnchor = null;
@@ -3377,6 +3628,8 @@ details.more[open] summary { margin-bottom: 8px; }
     </div>
     <div class="mini-actions">
       <button class="mini-btn" type="button" data-action="retry">重试失败段落</button>
+      <button class="mini-btn" type="button" data-action="rescan-visible">补译当前屏幕</button>
+      <button class="mini-btn" type="button" data-action="pick-paragraph">点选段落补译</button>
       <button class="mini-btn" type="button" data-action="clear">清除缓存</button>
       <button class="mini-btn" type="button" data-action="reset-pos">重置按钮位置</button>
     </div>
@@ -3642,6 +3895,15 @@ details.more[open] summary { margin-bottom: 8px; }
     }
 
     ui.retry.addEventListener('click', retryFailed);
+    ui.shadow.querySelector('[data-action="rescan-visible"]').addEventListener('click', rescanVisible);
+    ui.shadow.querySelector('[data-action="pick-paragraph"]').addEventListener('click', () => {
+      if (!session.active) startTranslation();
+      if (!session.active) return;
+      pickingParagraph = true;
+      document.documentElement.setAttribute('data-et-picking', 'true');
+      closePanel();
+      reportStatus({ kind: 'working', message: '点击需要补译的段落；按 Esc 取消' });
+    });
     ui.clear.addEventListener('click', () => {
       clearCache();
       reportStatus({ kind: 'idle', message: '翻译缓存已清除，已显示的译文不受影响' });
@@ -4114,12 +4376,52 @@ details.more[open] summary { margin-bottom: 8px; }
     startTranslation();
   }
 
+  function cancelParagraphPicker() {
+    pickingParagraph = false;
+    document.documentElement.removeAttribute('data-et-picking');
+    if (paragraphHighlight) paragraphHighlight.removeAttribute('data-et-pick-target');
+    paragraphHighlight = null;
+  }
+
+  function paragraphPickTarget(event) {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+    if (ui && path.includes(ui.host)) return null;
+    const start = path.find(node => node && node.nodeType === 1);
+    if (!start || closestAcrossRoots(start, 'pre,code,kbd,samp,input,textarea,select,[contenteditable],[translate="no"],.notranslate')) return null;
+    const translation = start.closest('.et-translation');
+    if (translation) return translation.__etOwner || null;
+    return findStatefulAncestor(start) || start.closest('p,h1,h2,h3,h4,h5,h6,li,td,th,blockquote,' + INTERACTIVE_SELECTOR) || start;
+  }
+
+  function onParagraphPick(event) {
+    if (!pickingParagraph) return;
+    if (event.composedPath && event.composedPath().includes(ui.host)) return;
+    const target = paragraphPickTarget(event);
+    if (event.type === 'pointerover') {
+      if (paragraphHighlight) paragraphHighlight.removeAttribute('data-et-pick-target');
+      paragraphHighlight = target;
+      if (target) target.setAttribute('data-et-pick-target', '');
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!retryElement(target)) {
+      reportStatus({ kind: 'error', message: '此处受保护或正在翻译，请选择其他段落；Esc 取消' });
+      return;
+    }
+    cancelParagraphPicker();
+    reportStatus({ kind: 'working', message: '正在重新翻译选中的段落…' });
+  }
+
   function setupKeyboard() {
+    document.addEventListener('click', onParagraphPick, true);
+    document.addEventListener('pointerover', onParagraphPick, true);
     document.addEventListener(
       'keydown',
       (event) => {
         if (event.isComposing || event.defaultPrevented) return;
         if (event.key === 'Escape') {
+          if (pickingParagraph) { cancelParagraphPicker(); return; }
           if (panelOpen) closePanel();
           else if (ui && !ui.selCard.hidden) closeSelectionUi();
           else hideSelectionBubble();

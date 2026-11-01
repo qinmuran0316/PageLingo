@@ -2,7 +2,7 @@
 
 **让网页以两种语言展开。 / Read the web in two languages.**
 
-`v0.10.0` · 单文件用户脚本 · Tampermonkey / ScriptCat
+`v0.11.0` · 单文件用户脚本 · Tampermonkey / ScriptCat
 
 [简体中文](#简体中文) · [English](#english)
 
@@ -14,7 +14,15 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 
 点击页面边缘的「译」按钮，即可翻译网页，默认只显示中文译文；取消「仅显示译文」可恢复双语对照，再次点击按钮恢复原文。
 
-当前版本：`0.10.0`。直接查看安装文件：[edge-translator.user.js](edge-translator.user.js)。
+当前版本：`0.11.0`。直接查看安装文件：[edge-translator.user.js](edge-translator.user.js)。
+
+### v0.11.0：补译、组件支持与跨标签页稳定性
+
+- 开放式 Shadow DOM 组件和可访问的同源 iframe 接入同一批量队列，与主页面共用去重、缓存、翻译范围和统一显示；支持动态内容、子页面重载、还原和移除清理。
+- “快捷键与维护”新增“补译当前屏幕”和“点选段落补译”。点选模式中，点击段落重新请求译文，其他译文保持不变；按 Esc 退出。代码、编辑区和排除区域仍受保护。
+- 保存设置前只合并本次修改的字段，保留其他标签页修改的网站规则；管理器支持存储监听时同步远程修改。缓存保存前合并有效条目，远程清空同步清理内存。
+- 纯数字、价格数字和日期数字不再浪费翻译请求；明确标记为目标中文的纯中文保持本地。无语言标记的汉字文本保守处理，保留繁简转换与混合外文翻译。
+- 保留现有普通页整页、大页面当前屏幕和每轮一起显示的方式，不新增收费接口。
 
 ### v0.9.1：文件树、正文链接与分轮显示修复
 
@@ -68,7 +76,7 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 - **对比实测**：与 v0.6.0 各交替运行 3 次，在每次 600ms 的模拟网络下，Google 24 段从 24 次请求、约 9.85 秒降为 1 次、约 0.62 秒。真实 Google POST 120 段已返回 HTTP 200 和完整译文，单次约 3.9 秒。模拟数字不代表真实网络速度。
 - **保留已有优化**：两个批次并发、划词优先、取消与重试、免费 Key 保护、接口隔离缓存和动态内容清理继续生效。
 
-升级后确认版本为 **0.10.0**，刷新网页。右键“译”可调整设置；需要自动择快时，将接口设为「自动择快（推荐）」并开启「接口失败时自动回退」。旧版设置会保留；需要排除评论、广告或推荐区域时，可在“本网站规则”中填写 CSS 选择器。
+升级后确认版本为 **0.11.0**，刷新网页。右键“译”可调整设置；需要自动择快时，将接口设为「自动择快（推荐）」并开启「接口失败时自动回退」。旧版设置会保留；需要排除评论、广告或推荐区域时，可在“本网站规则”中填写 CSS 选择器。
 
 ### v0.3.0 新增：仅译文模式
 
@@ -110,6 +118,8 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 | 悬停译文 | 默认关闭；在面板开启后可显示原文 |
 | 本地保存译文缓存 | 默认关闭；开启后刷新可复用，7 天到期，也可一键清除 |
 | 选中文字 | 出现小「译」按钮，点击后翻译选中内容，可复制结果 |
+| 补译当前屏幕 | 在“快捷键与维护”中重新扫描当前屏幕，保留已完成译文 |
+| 点选段落补译 | 点击需要重新翻译的段落，绕过该段缓存；按 Esc 退出 |
 | `Alt+T` | 翻译 / 恢复当前页面 |
 | `Alt+O` | 打开设置面板 |
 | 脚本管理器菜单 | 翻译、打开设置、切换本网站启用状态、清除缓存 |
@@ -178,12 +188,12 @@ Key 只保存在脚本管理器本地存储中，只会发送给 DeepL 官方端
 ### 已知限制
 
 - 不在真实 Tampermonkey / ScriptCat 中完成安装验收前，不建议直接用于依赖精确排版的工作页面。
-- 不支持 PDF 阅读器、图片/Canvas 内文字、OCR、视频字幕、跨域 iframe，以及 Shadow DOM 组件内部文本（开放式和封闭式均暂未遍历）。
-- 只处理顶层页面（`@noframes`）；严格 CSP 网站可能阻止页面样式或脚本注入。
+- 不支持 PDF 阅读器、图片/Canvas 内文字、OCR、视频字幕、跨域或不可访问的 sandbox iframe，以及封闭式 Shadow DOM。开放组件和可访问同源子页面已纳入翻译。
+- 脚本只在顶层注入（`@noframes`），由主页面统一处理可访问子页面；严格 CSP 网站可能阻止页面样式或脚本注入。
 - 免费接口可能限流、变更或在特定网络不可达；自动模式可以减少慢线路等待，但两条线路都不可达时仍会失败。固定接口仍受其自身响应速度限制。
 - DeepL 需要用户自己的 API Key；脚本不会创建或升级 DeepL 付费账户。
 - 关闭强制整页后，大型单页应用、虚拟列表和频繁改写的页面达到规模阈值时会自动只处理当前屏幕；虚拟列表仍可能需要填写站点级排除规则。
-- 仅译文模式会隐藏合并正文块内的链接；需要点击这类正文链接时请切回双语模式。单独翻译的导航链接和按钮可继续使用，图片、代码和明确不翻译的内容会保留。少数依赖直接子节点的网页脚本可能在隐藏/恢复期间表现异常。
+- 仅译文模式保留原始链接、按钮、图片、代码和明确不翻译的内容；含交互控件的句子按边界拆分翻译。少数依赖直接子节点的网页脚本可能在隐藏/恢复期间表现异常。
 - 多标签页同时翻译时，各标签页独立限流；不会造成单页请求风暴，但不是全局配额管理。
 
 ### 验证记录
@@ -238,7 +248,14 @@ PageLingo (Bilingual Web Page Translation) is a single-file userscript for Micro
 
 Click the **译** button at the edge of a page to translate it into Chinese. Translation-only mode is enabled by default; disable it for bilingual reading, or click the button again to restore the original page.
 
-Current version: `0.10.0`. View the userscript file: [edge-translator.user.js](edge-translator.user.js).
+Current version: `0.11.0`. View the userscript file: [edge-translator.user.js](edge-translator.user.js).
+
+### New in 0.11.0: paragraph retries, components and cross-tab reliability
+
+- Open Shadow DOM components and accessible same-origin iframes share the page's batching, deduplication, cache, adaptive scope and unified display. Dynamic content, frame reloads, restoration and removal cleanup are supported.
+- Use **补译当前屏幕** to rescan visible content, or **点选段落补译** to pick and request one paragraph again while keeping other translations. Press Esc to cancel picking. Code, editable inputs and excluded regions remain protected.
+- Merge only locally changed preference fields before saving; preserve other tabs' website rules and listen for remote updates when supported. Merge valid saved cache entries before writing and clear in-memory cache on remote clearing.
+- Keep numeric-only labels local. Explicitly marked target-language Chinese is skipped, while unmarked Han text remains eligible to preserve Chinese conversion and mixed-language coverage.
 
 ### New in 0.10.0: site exclusion rules and dynamic route handling
 
@@ -291,7 +308,7 @@ Current version: `0.10.0`. View the userscript file: [edge-translator.user.js](e
 - **Measured completion time**: three alternating runs against v0.6.0, 24 Google paragraphs and 600ms simulated requests: about 9.85s / 24 requests became 0.62s / one request. A separate live Google POST returned all 120 translations with HTTP 200 in about 3.9s. Simulated timings do not predict real network speed.
 - **Existing protections remain**: two concurrent page batches, selection priority, cancellation, free-key protection, provider-aware cache, and dynamic-node cleanup.
 
-After upgrading, confirm **0.10.0** and reload the target page. Right-click **译** to adjust settings; select automatic routing and enable automatic fallback when desired. Older settings remain saved; use **Site rules** to exclude comments, ads, recommendations, or custom regions with CSS selectors.
+After upgrading, confirm **0.11.0** and reload the target page. Right-click **译** to adjust settings; select automatic routing and enable automatic fallback when desired. Older settings remain saved; use **Site rules** to exclude comments, ads, recommendations, or custom regions with CSS selectors.
 
 ### New in 0.3.0: translation-only mode
 
@@ -401,8 +418,8 @@ The key is stored only in the userscript manager's local storage and is sent onl
 ### Known limitations
 
 - Installation, permissions, and upgrade flows have not yet been accepted in real Tampermonkey / ScriptCat extensions. Until that validation is complete, PageLingo is not recommended for work pages that depend on precise layout.
-- PDF readers, text inside images or Canvas, OCR, video subtitles, cross-origin iframes, and text inside Shadow DOM components (neither open nor closed shadow roots are traversed) are not supported.
-- Only the top-level page is processed (`@noframes`). Sites with strict CSP may block injected page styles or scripts.
+- PDF readers, text inside images or Canvas, OCR, video subtitles, cross-origin or inaccessible sandboxed iframes, and closed Shadow DOM are not supported. Open components and accessible same-origin frames are included.
+- The userscript runs only in the top frame (`@noframes`) and processes accessible child documents from there. Sites with strict CSP may block injected page styles or scripts.
 - Free providers may rate-limit, change, or become unreachable. Automatic routing reduces waits for a slow route, but fails if both are unreachable. A fixed provider remains limited by its own response speed.
 - DeepL requires your own API key; PageLingo does not create or upgrade paid DeepL accounts.
 - With forced full-page mode off, large single-page apps, virtualized lists, and frequently rewritten pages are limited to the current screen after reaching the size threshold, but virtualized lists may still need site-level exclusion rules.
@@ -441,7 +458,7 @@ Checks performed locally on 2026-10-22:
 
 ### Implementation notes
 
-To keep installation and distribution simple, v0.10.0 is a single `.user.js` file with no build step. The file is organized into settings, requests, provider adapters, extraction, scheduling, rendering, and UI sections.
+To keep installation and distribution simple, v0.11.0 is a single `.user.js` file with no build step. The file is organized into settings, requests, provider adapters, extraction, scheduling, rendering, and UI sections.
 
 Development checks use Node.js and Playwright: `npm ci`, `npm run check`, `npm test`, and `npm run bench`. Tests prefer a local Edge installation or `PAGELINGO_BROWSER_PATH`. Without Edge, first run `npx playwright install chromium`. Requests are mocked; benchmark results are written to `tests/results/benchmark.json`. See [tests/README.md](tests/README.md).
 

@@ -39,25 +39,25 @@
 **Files:** `edge-translator.user.js`, `tests/translation.cjs`.
 **Interfaces:** `retryElement(el)` replaces just one target and invalidates its cache entries; `rescanVisible()` starts translation when needed or rescans eligible content; picker uses composed event targets.
 
-- [ ] Add failing tests for retrying a completed paragraph, preserving unrelated translations, protected targets and rescanning missed visible content.
-- [ ] Run focused tests and confirm failure; add picker controls and Esc cancellation, implement shared-queue retry and rescan.
-- [ ] Run focused tests and the complete suite; record evidence and commit.
+- [x] Add failing tests for retrying a completed paragraph, preserving unrelated translations, protected targets and rescanning missed visible content.
+- [x] Run focused tests and confirm failure; add picker controls and Esc cancellation, implement shared-queue retry and rescan.
+- [x] Run focused tests and the complete suite; record evidence and commit. 104/104 passed before content-root work; integrated in Task 3 commit.
 
 ### Task 3: Accessible content roots
 
 **Files:** `edge-translator.user.js`, `tests/translation.cjs`, `tests/browser.cjs`.
 **Interfaces:** A session content-root registry supplies scan roots, mutation targets and injected styles; root registration/disposal belongs to start/restart/stop lifecycle.
 
-- [ ] Add failing tests for open components, same-origin frames, batching, dynamic content, restoration, host exclusions and iframe removal/reload.
-- [ ] Verify failures; extend scanning, cross-boundary guards, style injection, mutation observation and lifecycle cleanup.
-- [ ] Verify viewport constraints, stop during a nested request, source edits and original interactions.
-- [ ] Run the complete suite; record evidence and commit.
+- [x] Add failing tests for open components, same-origin frames, batching, dynamic content, restoration, host exclusions and iframe removal/reload.
+- [x] Verify failures; extend scanning, cross-boundary guards, style injection, mutation observation and lifecycle cleanup.
+- [x] Verify viewport constraints, stop during a nested request and original interactions; preserve the existing source-edit checks.
+- [x] Run the complete suite; record evidence and commit. 116/116 passed, with additional nested-prose and language-metadata RED→GREEN cases.
 
 ### Task 4: Release and independent review
 
 **Files:** script metadata, package files, README.md, REVIEW.md, tests/README.md.
 
-- [ ] Sync version 0.11.0 and accurate bilingual feature/limitation documentation.
+- [x] Sync version 0.11.0 and accurate bilingual feature/limitation documentation.
 - [ ] Run complete suite, syntax, diff checks and the existing batch benchmark.
 - [ ] Obtain one independent whole-change review, resolve substantive findings with reproducing tests and fresh validation.
 - [ ] Integrate the verified work into the user checkout and report exact results.
