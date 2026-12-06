@@ -319,6 +319,19 @@ check('late open roots on native hosts are found without a manual rescan',
     assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Late native component.'));
   });
 
+check('late native roots are found quickly on pages with many HTML hosts',
+  '<p>Main article.</p>' + Array.from({ length: 1999 }, (_, index) => '<div></div>').join('') +
+    '<div id="late-native-host"></div>', {}, async page => {
+    await start(page);
+    await page.waitForTimeout(1300);
+    await page.evaluate(() => {
+      document.querySelector('#late-native-host').attachShadow({ mode: 'open' }).innerHTML = '<p>Late root in large page.</p>';
+    });
+    await page.waitForFunction(() => document.querySelector('#late-native-host').shadowRoot.querySelector('.et-translation'),
+      null, { timeout: 5000 });
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Late root in large page.'));
+  }, 30000);
+
 check('late native roots inside hidden prose recover their host and slotted content',
   '<p>Surrounding prose. <span id="native-host">Initial native text.</span> End.</p>',
   { settings: { translationOnly: true } }, async page => {
@@ -384,8 +397,8 @@ check('unrelated remote changes do not restart a manually stopped automatic site
     assert.equal((await inspect(page)).translated, 0);
   });
 
-function check(name, html, config, callback) {
-  test(name, { timeout: 15000 }, async () => {
+function check(name, html, config, callback, timeout = 15000) {
+  test(name, { timeout }, async () => {
     const context = await fixture(browser, html, config);
     const { page, errors } = context;
     try {
@@ -720,6 +733,51 @@ check('content added under a CSS-hidden ancestor waits until the ancestor become
       'microsoft/zh-Hans::New menu tooltip' && !!document.querySelector('#hidden .et-translation'));
   });
 
+check('root class and style changes reveal previously hidden content to translation',
+  '<style>html.gated #root-hidden, html[style*="--pgl-hidden"] #style-hidden { display:none }</style>' +
+    '<main><p>Visible introduction.</p><section id="root-hidden"><p>Revealed after root class change.</p></section>' +
+    '<section id="style-hidden"><p>Revealed after root style change.</p></section></main>', {}, async page => {
+    await page.evaluate(() => {
+      document.documentElement.classList.add('gated');
+      document.documentElement.style.setProperty('--pgl-hidden', '1');
+    });
+    await start(page);
+    const initialTexts = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(!initialTexts.includes('Revealed after root class change.'));
+    assert.ok(!initialTexts.includes('Revealed after root style change.'));
+    await page.evaluate(() => document.documentElement.classList.remove('gated'));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.et-translation'))
+      .some(node => node.textContent.includes('Revealed after root class change.')), null, { timeout: 5000 });
+    await page.evaluate(() => document.documentElement.style.removeProperty('--pgl-hidden'));
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.et-translation'))
+      .some(node => node.textContent.includes('Revealed after root style change.')), null, { timeout: 5000 });
+    const result = await inspect(page);
+    assert.ok(result.calls.flatMap(call => call.texts).includes('Revealed after root class change.'));
+    assert.ok(result.calls.flatMap(call => call.texts).includes('Revealed after root style change.'));
+  }, 12000);
+
+check('root direction changes reveal content styled by direction',
+  '<style>html:dir(rtl) #direction-hidden { display:none }</style><main><p>Visible introduction.</p>' +
+    '<section id="direction-hidden"><p>Revealed after direction change.</p></section></main>', {}, async page => {
+    await page.evaluate(() => { document.documentElement.dir = 'rtl'; });
+    await start(page);
+    assert.ok(!(await inspect(page)).calls.flatMap(call => call.texts).includes('Revealed after direction change.'));
+    await page.evaluate(() => { document.documentElement.dir = 'ltr'; });
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.et-translation'))
+      .some(node => node.textContent.includes('Revealed after direction change.')), null, { timeout: 5000 });
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Revealed after direction change.'));
+  }, 8000);
+
+check('unrelated root attributes do not trigger a full page rescan', paragraphs(20), {}, async page => {
+    await start(page, 20);
+    await page.waitForTimeout(300);
+    const before = await page.evaluate(() => window.__TEST.session.scanStats.slices);
+    await page.evaluate(() => document.documentElement.setAttribute('aria-label', 'Page landmark'));
+    await page.waitForTimeout(400);
+    const after = await page.evaluate(() => window.__TEST.session.scanStats.slices);
+    assert.equal(after, before);
+  });
+
 check('large-page attribute translation follows the same viewport limit as ordinary text',
   paragraphs(170) + '<input id="distant" placeholder="Search distant content">', {}, async page => {
     await start(page);
@@ -1023,6 +1081,71 @@ check('selection requests get priority over a queued page batch', paragraphs(150
     const result = await inspect(page);
     assert.equal(result.calls[1].texts[0], 'Translate my selected sentence.');
     assert.equal(result.translated, 150);
+  });
+
+check('replacing the whole body keeps translation observation and controls alive',
+  '<p>Initial body article.</p>', {}, async page => {
+    await start(page);
+    await page.evaluate(() => {
+      const replacement = document.createElement('body');
+      replacement.innerHTML = '<main><p id="replacement">Replacement article text.</p></main>';
+      document.documentElement.replaceChild(replacement, document.body);
+    });
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('.et-translation')).some(node =>
+        node.textContent.includes('Replacement article text.')));
+    const result = await inspect(page);
+    assert.ok(result.calls.flatMap(call => call.texts).includes('Replacement article text.'));
+    assert.equal(await page.evaluate(() => document.querySelector('#et-translator-host') === window.__TEST.getUi().host), true);
+    await page.evaluate(() => {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = 'Later content in replacement body.';
+      document.querySelector('main').appendChild(paragraph);
+    });
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.et-translation'))
+      .some(node => node.textContent.includes('Later content in replacement body.')));
+    assert.ok((await inspect(page)).calls.flatMap(call => call.texts).includes('Later content in replacement body.'));
+  });
+
+check('429 retry-after wakes queued page work near the provider deadline', paragraphs(300),
+  { settings: { fullPage: true }, mock: { statuses: [429, 429], headers: 'Retry-After: 3\r\n', latencyMs: 30 } }, async page => {
+    await page.evaluate(() => window.__TEST.startTranslation());
+    await page.waitForFunction(() => window.__calls.length >= 2);
+    const firstAt = await page.evaluate(() => Math.min(...window.__calls.map(call => call.at)));
+    await page.waitForFunction(() => window.__calls.length >= 3, null, { timeout: 8000 });
+    const retryAt = await page.evaluate(() => window.__calls[2].at);
+    assert.ok(retryAt - firstAt >= 2500, 'must honor Retry-After');
+    assert.ok(retryAt - firstAt < 8000, 'must not wait for the old fixed 15-second delay');
+  });
+
+check('cooling expiry during pump scheduling does not add a fallback delay', '<p>Scheduler fixture.</p>', {}, async page => {
+    const delay = await page.evaluate(() => {
+      const { session, providerStates, schedulePump } = window.__TEST;
+      const oldNow = Date.now;
+      const wasActive = session.active;
+      const oldCoolingUntil = providerStates.microsoft.coolingUntil;
+      let calls = 0;
+      if (session.retryTimer) clearTimeout(session.retryTimer);
+      session.retryTimer = 0;
+      session.retryDueAt = 0;
+      session.active = true;
+      providerStates.microsoft.coolingUntil = 1001;
+      Date.now = () => ++calls === 1 ? 1000 : 1001;
+      let dueAt;
+      try {
+        schedulePump(0);
+        dueAt = session.retryDueAt;
+      } finally {
+        if (session.retryTimer) clearTimeout(session.retryTimer);
+        session.retryTimer = 0;
+        session.retryDueAt = 0;
+        session.active = wasActive;
+        providerStates.microsoft.coolingUntil = oldCoolingUntil;
+        Date.now = oldNow;
+      }
+      return dueAt - 1001;
+    });
+    assert.equal(delay, 0, 'an expired cooling window should trigger an immediate recheck');
   });
 
 check('429 is honored without immediately retrying the same provider', paragraphs(1),

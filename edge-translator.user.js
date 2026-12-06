@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PageLingo — 双语网页翻译
 // @namespace    https://github.com/qinmuran0316/PageLingo
-// @version      0.11.0
+// @version      0.11.1
 // @description  PageLingo：将英文、日文、韩文等网页内容快速翻译成中文，支持中英日韩多种语言和划词翻译
 // @author       qinmuran0316
 // @license      MIT
@@ -35,7 +35,7 @@
   if (window.__EDGE_TRANSLATOR_LOADED__) return;
   window.__EDGE_TRANSLATOR_LOADED__ = true;
 
-  const VERSION = '0.11.0';
+  const VERSION = '0.11.1';
   const HOST_ID = 'et-translator-host';
   const STYLE_ID = 'et-page-style';
   const SETTINGS_KEY = 'et:settings:v1';
@@ -1312,6 +1312,7 @@
     mo: null,
     urlTimer: 0,
     retryTimer: 0,
+    retryDueAt: 0,
     scanTimer: 0,
     lastRoute: '',
     failedElements: new Set(),
@@ -1324,8 +1325,13 @@
     contentHostIterator: null,
     contentFrames: new Map(),
     contentTimer: 0,
+    contentHostTimer: 0,
     stats: { total: 0, done: 0, failed: 0 },
   };
+
+  const ROOT_SCAN_ATTRIBUTES = new Set([
+    'hidden', 'aria-hidden', 'class', 'style', 'translate', 'lang', 'dir', 'inert', 'contenteditable',
+  ]);
 
   const MUTATION_OBSERVER_OPTIONS = {
     childList: true,
@@ -1333,7 +1339,7 @@
     characterData: true,
     attributes: true,
     attributeFilter: ['hidden', 'aria-hidden', 'class', 'style', 'translate', 'lang',
-      'open', 'inert', 'contenteditable', 'type', 'title', 'aria-label', 'placeholder', 'alt', 'value', 'label', 'href'],
+      'open', 'dir', 'inert', 'contenteditable', 'type', 'title', 'aria-label', 'placeholder', 'alt', 'value', 'label', 'href'],
   };
 
   let mutationPauseDepth = 0;
@@ -1498,6 +1504,7 @@
     if (session.retryTimer) {
       clearTimeout(session.retryTimer);
       session.retryTimer = 0;
+      session.retryDueAt = 0;
     }
   }
 
@@ -2341,7 +2348,9 @@
     if (!session.active) return;
     for (const record of records) {
       const target = record.target.nodeType === 1 ? record.target : record.target.parentElement || record.target.host;
-      if (!target || target.closest('.et-translation,#' + HOST_ID)) continue;
+      if (!target || target.closest('.et-translation,#' + HOST_ID) || target.closest('head') ||
+        (record.type === 'attributes' && target === target.ownerDocument.documentElement &&
+          !ROOT_SCAN_ATTRIBUTES.has(record.attributeName))) continue;
       const attributes = attributeOwners.get(target);
       if (attributes) for (const entry of attributes.values()) scheduleRecheck(entry);
       const stateful = findStatefulAncestor(target);
@@ -2383,7 +2392,7 @@
   function resumeContentObservation() {
     if (!session.mo || !session.active) return;
     for (const root of session.contentRoots.keys()) {
-      const target = root.nodeType === 9 ? root.body : root;
+      const target = root.nodeType === 9 ? root.documentElement : root;
       if (!target || !isContentConnected(target)) continue;
       try { session.mo.observe(target, MUTATION_OBSERVER_OPTIONS); } catch (_) { /* A frame may be navigating. */ }
     }
@@ -2503,13 +2512,40 @@
 
   function clearContentRoots() {
     if (session.contentTimer) clearInterval(session.contentTimer);
+    if (session.contentHostTimer) clearTimeout(session.contentHostTimer);
     session.contentTimer = 0;
+    session.contentHostTimer = 0;
     for (const root of session.contentRoots.keys()) removeContentRootListeners(root);
     for (const [frame, onLoad] of session.contentFrames) frame.removeEventListener('load', onLoad);
     session.contentRoots.clear();
     session.contentFrames.clear();
     session.contentHosts.clear();
     session.contentHostIterator = null;
+  }
+
+  function scheduleContentHostContinuation() {
+    if (session.contentHostTimer || !session.contentHostIterator) return;
+    session.contentHostTimer = window.setTimeout(() => {
+      session.contentHostTimer = 0;
+      if (!session.active || document.hidden) return;
+      scanContentHostSlice();
+    }, 250);
+  }
+
+  function scanContentHostSlice() {
+    if (!session.contentHostIterator) session.contentHostIterator = session.contentHosts.values();
+    const started = performance.now();
+    for (let count = 0; count < 256 && performance.now() - started < SCAN_BUDGET_MS; count++) {
+      const next = session.contentHostIterator.next();
+      if (next.done) { session.contentHostIterator = null; break; }
+      if (!isContentConnected(next.value)) session.contentHosts.delete(next.value);
+      else discoverContentRoots(next.value);
+    }
+    if (session.contentHostIterator) scheduleContentHostContinuation();
+    else if (session.contentHostTimer) {
+      clearTimeout(session.contentHostTimer);
+      session.contentHostTimer = 0;
+    }
   }
 
   function ensureMutationObserver() {
@@ -2520,16 +2556,9 @@
     session.contentTimer = setInterval(() => {
       if (!session.active || document.hidden) return;
       pruneContentRoots();
-      // attachShadow does not emit a light-DOM mutation. Rotate through known
-      // hosts without rescanning the entire page or blocking a long frame.
-      if (!session.contentHostIterator) session.contentHostIterator = session.contentHosts.values();
-      const started = performance.now();
-      for (let count = 0; count < 256 && performance.now() - started < SCAN_BUDGET_MS; count++) {
-        const next = session.contentHostIterator.next();
-        if (next.done) { session.contentHostIterator = null; break; }
-        if (!isContentConnected(next.value)) session.contentHosts.delete(next.value);
-        else discoverContentRoots(next.value);
-      }
+      // attachShadow does not emit a light-DOM mutation. Continue large host
+      // scans in short slices so late roots are found without a long frame.
+      scanContentHostSlice();
       for (const frame of session.contentFrames.keys()) discoverContentRoots(frame);
     }, 1200);
   }
@@ -2670,14 +2699,34 @@
     });
   }
 
+  function nextProviderCoolingDelay(order = getProviderOrder()) {
+    const now = Date.now();
+    const delays = order
+      .map(name => providerStates[name].coolingUntil - now)
+      .filter(delay => delay > 0);
+    return delays.length ? Math.min(...delays) : 0;
+  }
+
   function schedulePump(delay) {
     if (!session.active) return;
-    if (session.retryTimer) return;
+    const requestedDelay = delay === undefined ? BATCH_WAIT_MS : Math.max(0, delay);
+    const order = getProviderOrder();
+    const allCooling = order.length > 0 && order.every(name => isCooling(name));
+    const effectiveDelay = allCooling
+      ? Math.max(requestedDelay, nextProviderCoolingDelay(order))
+      : requestedDelay;
+    const dueAt = Date.now() + effectiveDelay;
+    if (session.retryTimer) {
+      if (session.retryDueAt <= dueAt) return;
+      clearTimeout(session.retryTimer);
+    }
+    session.retryDueAt = dueAt;
     session.retryTimer = window.setTimeout(() => {
       session.retryTimer = 0;
+      session.retryDueAt = 0;
       if (!session.active) return;
       pump();
-    }, delay === undefined ? BATCH_WAIT_MS : delay);
+    }, effectiveDelay);
   }
 
   function readElementLayout(el) {
@@ -3001,7 +3050,7 @@
       });
       syncUi();
       scheduleRenderCommit(true);
-      schedulePump(15000);
+      schedulePump(0);
       return null;
     }
 
@@ -3109,7 +3158,7 @@
     });
     if (cooling) {
       scheduleRenderCommit(true);
-      schedulePump(15000);
+      schedulePump(0);
     }
     scheduleRenderCommit();
     pushStatusProgress();

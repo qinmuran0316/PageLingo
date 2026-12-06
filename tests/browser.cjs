@@ -22,7 +22,7 @@ function instrument(source) {
   return source.replace(marker, `
   window.__TEST = {
     settings, session, startTranslation, stopTranslation, restartTranslation,
-    getSourceText, collectCandidates, translateTexts, parseRetryAfter,
+    getSourceText, collectCandidates, translateTexts, parseRetryAfter, providerStates, schedulePump,
     getState: el => elementStates.get(el), getUi: () => ui,
   };
   init();
