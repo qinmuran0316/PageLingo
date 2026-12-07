@@ -2,7 +2,7 @@
 
 **让网页以两种语言展开。 / Read the web in two languages.**
 
-`v0.11.1` · 单文件用户脚本 · Tampermonkey / ScriptCat
+`v0.11.2` · 单文件用户脚本 · Tampermonkey / ScriptCat
 
 [简体中文](#简体中文) · [English](#english)
 
@@ -14,7 +14,13 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 
 点击页面边缘的「译」按钮，即可翻译网页，默认只显示中文译文；取消「仅显示译文」可恢复双语对照，再次点击按钮恢复原文。
 
-当前版本：`0.11.1`。直接查看安装文件：[edge-translator.user.js](edge-translator.user.js)。
+当前版本：`0.11.2`。直接查看安装文件：[edge-translator.user.js](edge-translator.user.js)。
+
+### v0.11.2：透明内容过滤与长段落扫描优化
+
+- 透明度为 0 的正文和提示属性不会发送翻译请求，元素变为可见后会自动补译。
+- 含大量行内节点的段落改用可分片的惰性遍历，减少单次 DOM 扫描阻塞页面。
+- 全部 130 项浏览器回归通过，6 万个空行内节点的扫描切片低于 100ms。
 
 ### v0.11.1：动态页面恢复、限流恢复与组件扫描提速
 
@@ -83,7 +89,7 @@ PageLingo（双语网页翻译）是一个面向 Microsoft Edge 的单文件用�
 - **对比实测**：与 v0.6.0 各交替运行 3 次，在每次 600ms 的模拟网络下，Google 24 段从 24 次请求、约 9.85 秒降为 1 次、约 0.62 秒。真实 Google POST 120 段已返回 HTTP 200 和完整译文，单次约 3.9 秒。模拟数字不代表真实网络速度。
 - **保留已有优化**：两个批次并发、划词优先、取消与重试、免费 Key 保护、接口隔离缓存和动态内容清理继续生效。
 
-升级后确认版本为 **0.11.1**，刷新网页。右键“译”可调整设置；需要自动择快时，将接口设为「自动择快（推荐）」并开启「接口失败时自动回退」。旧版设置会保留；需要排除评论、广告或推荐区域时，可在“本网站规则”中填写 CSS 选择器。
+升级后确认版本为 **0.11.2**，刷新网页。右键“译”可调整设置；需要自动择快时，将接口设为「自动择快（推荐）」并开启「接口失败时自动回退」。旧版设置会保留；需要排除评论、广告或推荐区域时，可在“本网站规则”中填写 CSS 选择器。
 
 ### v0.3.0 新增：仅译文模式
 
@@ -233,6 +239,7 @@ Key 只保存在脚本管理器本地存储中，只会发送给 DeepL 官方端
 - **v0.9.0 Markdown 完整度与回归（2026-10-23）**：81 项浏览器回归全部通过，新增 README/Markdown 标题、文件名、版本号、标点句子、GitHub 文档文件名和行内代码保护测试。基准中 Google 批量 24 段保持 1 次请求、约 620ms；自动择快 120 段约 645ms；微软批量 120 段约 643ms；刷新命中缓存约 13ms。模拟数据用于比较调度策略，真实速度随网络变化。
 - **v0.9.1 修复验收（2026-10-24）**：95 项浏览器回归通过。与 v0.9.0 各交替运行 3 轮，固定工作量的微软 120 段保持 1 次请求、约 644ms，Google 24 段约 620ms，刷新缓存约 12ms。另以默认配置比较 400 段长页：旧版提交 400 段/4 次请求，新版只提交初始视口 24 段/1 次请求；在每次 600ms 模拟响应下，首屏显示中位耗时约从 1.52 秒降至 0.65 秒。后者工作量不同，反映范围调整带来的首屏等待变化，不代表同等全文翻译量的加速。
 - **v0.11.0 修复验收（2026-11-01）**：121 项浏览器回归全部通过。与 v0.10.0 交替各运行 3 轮，微软 120 段仍为一次请求、约 645ms，Google 24 段约 619ms，刷新缓存约 13ms，批量耗时基本持平。120 个纯数字加 2 段外文的夹具，提交文本条目从 122 降到 2，HTTP 请求仍为一次。以上为模拟接口测试，不能代表真实网络速度。
+- **v0.11.2 修复验收（2026-12-07）**：130 项浏览器回归通过，新增覆盖透明隐藏文本和提示属性在显示后补译，以及 6 万个空行内节点的长段落扫描切片低于 100ms。优化前该夹具的单个扫描切片测得 472.9ms。
 - **v0.11.1 修复验收（2026-12-07）**：128 项浏览器回归全部通过，覆盖整页替换后恢复观察、根节点 class/style/dir 显示隐藏内容后的补扫、无关根属性不触发重扫，以及冷却检查期间限流窗口刚好到期的即时恢复。与 v0.11.0 交替各运行 3 轮，普通批量用时基本持平且请求数相同；缓存刷新中位数为 13.0ms（基线 13.4ms）。模拟接口不代表真实服务速度。
 - 尚未在真实 Tampermonkey / ScriptCat 扩展中完成安装、权限和升级验收，也尚未用真实 DeepL Key 调用；这是发布前剩余的人工测试。
 
@@ -257,7 +264,13 @@ PageLingo (Bilingual Web Page Translation) is a single-file userscript for Micro
 
 Click the **译** button at the edge of a page to translate it into Chinese. Translation-only mode is enabled by default; disable it for bilingual reading, or click the button again to restore the original page.
 
-Current version: `0.11.1`. View the userscript file: [edge-translator.user.js](edge-translator.user.js).
+Current version: `0.11.2`. View the userscript file: [edge-translator.user.js](edge-translator.user.js).
+
+### New in 0.11.2: invisible-content filtering and long-paragraph scan scheduling
+
+- Text and hint attributes inside fully transparent elements stay out of requests until the elements become visible, then the observer rescans them.
+- Large inline subtrees use lazy traversal so each DOM scan slice can yield instead of blocking on a complete synchronous descendant query.
+- All 130 browser regression tests pass, and the scan slice for 60,000 empty inline nodes stays below 100ms.
 
 ### New in 0.11.1: page recovery, cooldown-aware retries and faster component discovery
 
@@ -324,7 +337,7 @@ Current version: `0.11.1`. View the userscript file: [edge-translator.user.js](e
 - **Measured completion time**: three alternating runs against v0.6.0, 24 Google paragraphs and 600ms simulated requests: about 9.85s / 24 requests became 0.62s / one request. A separate live Google POST returned all 120 translations with HTTP 200 in about 3.9s. Simulated timings do not predict real network speed.
 - **Existing protections remain**: two concurrent page batches, selection priority, cancellation, free-key protection, provider-aware cache, and dynamic-node cleanup.
 
-After upgrading, confirm **0.11.1** and reload the target page. Right-click **译** to adjust settings; select automatic routing and enable automatic fallback when desired. Older settings remain saved; use **Site rules** to exclude comments, ads, recommendations, or custom regions with CSS selectors.
+After upgrading, confirm **0.11.2** and reload the target page. Right-click **译** to adjust settings; select automatic routing and enable automatic fallback when desired. Older settings remain saved; use **Site rules** to exclude comments, ads, recommendations, or custom regions with CSS selectors.
 
 ### New in 0.3.0: translation-only mode
 
@@ -471,12 +484,13 @@ Checks performed locally on 2026-10-22:
 - **v0.9.0 Markdown coverage and regression**: all 81 browser tests pass, including README/Markdown headings, file names, versions, punctuation-rich sentences, GitHub documentation filenames, and inline-code protection. The benchmark keeps Google's 24-item batch at one request and about 620ms, automatic routing for 120 paragraphs at about 645ms, Microsoft batching at about 643ms, and reload cache hits at about 13ms under simulated conditions.
 - **v0.10.0 acceptance (2026-10-24)**: all 96 browser tests pass. The release adds per-site CSS exclusion rules, invalid-selector handling, special control coverage, protected-inline recovery, and hash-router detection. The v0.9.1 batch benchmarks remain unchanged because the new rules only affect candidate filtering.
 - **v0.11.0 acceptance (2026-11-01)**: all 121 browser tests pass. Three alternating runs against v0.10.0 keep 120 Microsoft paragraphs at one request and about 645ms, 24 Google paragraphs at about 619ms, and cached reloads at about 13ms, with similar batch timing overall. A fixture with 120 numeric labels and two foreign-language paragraphs reduces submitted text items from 122 to two while keeping one HTTP request. These are simulated endpoint measurements, not real network timings.
+- **v0.11.2 acceptance (2026-12-07)**: all 130 browser tests pass. New coverage confirms opacity-zero content waits until visible and a paragraph with 60,000 empty inline nodes stays below 100ms per scan slice. The same fixture measured 472.9ms before the scan change.
 - **v0.11.1 acceptance (2026-12-07)**: all 128 browser tests pass, including body replacement recovery, rescanning content revealed by root class/style/dir changes, skipping full scans for unrelated root attributes, and immediate queue rechecks when a cooling deadline expires during scheduling. Three alternating runs against v0.11.0 show similar batch timing and identical request counts; cache reload median is 13.0ms versus 13.4ms at baseline. Mock endpoints do not establish real service speed.
 - Installation, permission, and upgrade acceptance in real Tampermonkey / ScriptCat extensions is still pending, and DeepL has not been tested with a real key. These remain the required manual tests before release.
 
 ### Implementation notes
 
-To keep installation and distribution simple, v0.11.1 is a single `.user.js` file with no build step. The file is organized into settings, requests, provider adapters, extraction, scheduling, rendering, and UI sections.
+To keep installation and distribution simple, v0.11.2 is a single `.user.js` file with no build step. The file is organized into settings, requests, provider adapters, extraction, scheduling, rendering, and UI sections.
 
 Development checks use Node.js and Playwright: `npm ci`, `npm run check`, `npm test`, and `npm run bench`. Tests prefer a local Edge installation or `PAGELINGO_BROWSER_PATH`. Without Edge, first run `npx playwright install chromium`. Requests are mocked; benchmark results are written to `tests/results/benchmark.json`. See [tests/README.md](tests/README.md).
 

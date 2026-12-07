@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PageLingo — 双语网页翻译
 // @namespace    https://github.com/qinmuran0316/PageLingo
-// @version      0.11.1
+// @version      0.11.2
 // @description  PageLingo：将英文、日文、韩文等网页内容快速翻译成中文，支持中英日韩多种语言和划词翻译
 // @author       qinmuran0316
 // @license      MIT
@@ -35,7 +35,7 @@
   if (window.__EDGE_TRANSLATOR_LOADED__) return;
   window.__EDGE_TRANSLATOR_LOADED__ = true;
 
-  const VERSION = '0.11.1';
+  const VERSION = '0.11.2';
   const HOST_ID = 'et-translator-host';
   const STYLE_ID = 'et-page-style';
   const SETTINGS_KEY = 'et:settings:v1';
@@ -1666,7 +1666,29 @@
 
   function hiddenStyle(style) {
     return !style || style.display === 'none' || style.visibility === 'hidden' ||
-      style.visibility === 'collapse' || style.contentVisibility === 'hidden';
+      style.visibility === 'collapse' || style.contentVisibility === 'hidden' || Number(style.opacity) === 0;
+  }
+
+  function largeInlineText(node, context) {
+    if (node.childElementCount <= 256 || node.querySelector('br,code,kbd,samp')) return null;
+    const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let text = '';
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      for (let parent = textNode.parentElement; parent && parent !== node; parent = parent.parentElement) {
+        if (parent.matches(TEXT_SKIP_SELECTOR) || isSiteExcluded(parent)) return null;
+        const style = readStyle(parent, context);
+        if (hiddenStyle(style) || (isBlockLikeDisplay(style.display) && !isInlineBoxDisplay(style.display))) return null;
+        const closedDetails = parent.closest('details:not([open])');
+        if (closedDetails) {
+          const summary = closedDetails.querySelector(':scope > summary');
+          if (!summary || !summary.contains(textNode)) return null;
+        }
+        if (parent.tagName === 'SLOT' && parent.assignedNodes().length) return null;
+      }
+      text += textNode.nodeValue || '';
+    }
+    return text;
   }
 
   function insideClosedDetails(el) {
@@ -1691,19 +1713,25 @@
       context.protectedNodes.push(node);
       return ` [[PGL_CODE_${index}]] `;
     }
+    if (node.tagName === 'BR') return ' ';
+    if (!node.firstChild) return '';
     if (!originalWrapper && (node.matches(TEXT_SKIP_SELECTOR) || isSiteExcluded(node))) return '';
     const style = readStyle(node, context);
     if (!originalWrapper && hiddenStyle(style)) return '';
-    if (node.tagName === 'BR') return ' ';
     const layout = !originalWrapper && style &&
       (style.display.includes('flex') || style.display.includes('grid'));
     let text = '';
-    for (const child of node.childNodes) {
-      if (node.matches('details:not([open])') && child !== node.querySelector(':scope > summary')) continue;
-      const fragment = extractNodeText(child, context);
-      if (!fragment) continue;
-      if (layout && text && child.nodeType === 1) text += ' ';
-      text += fragment;
+    const inlineText = !layout && largeInlineText(node, context);
+    if (inlineText !== null) {
+      text = inlineText;
+    } else {
+      for (const child of node.childNodes) {
+        if (node.matches('details:not([open])') && child !== node.querySelector(':scope > summary')) continue;
+        const fragment = extractNodeText(child, context);
+        if (!fragment) continue;
+        if (layout && text && child.nodeType === 1) text += ' ';
+        text += fragment;
+      }
     }
     // Inline markup can divide a word. Only actual block boundaries add spaces.
     if (!originalWrapper && style && isBlockLikeDisplay(style.display) &&
@@ -1849,10 +1877,10 @@
   }
 
   function* textBlockCandidate(el, context) {
-    const descendants = el.querySelectorAll('*');
     let componentBoundary = preservesComponent(el);
-    for (const child of descendants) {
-      if (componentBoundary) break;
+    let walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+    let child;
+    while (!componentBoundary && (child = walker.nextNode())) {
       yield null;
       componentBoundary = preservesComponent(child);
     }
@@ -1871,7 +1899,8 @@
     if (isEligibleTextBlock(el, context)) yield el;
     // A sentence may merge inline descendants while their attributes need
     // independent targets, including options whose visible label is implicit.
-    for (const child of descendants) {
+    walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+    while ((child = walker.nextNode())) {
       yield null;
       discoverContentRoots(child);
       if (child.matches('[title],[aria-label],input,textarea,img,area,select,option,optgroup')) yield* attributeCandidates(child, context);

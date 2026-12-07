@@ -854,6 +854,17 @@ check('120 offscreen paragraphs are sent in one Microsoft request and shown toge
     assert.ok(await page.locator('#p119 .et-translation').count());
   });
 
+check('a large inline paragraph avoids a long DOM scan task',
+  '<main><p id="many-inline">' + '<span></span>'.repeat(60000) + 'A short sentence for translation.</p></main>',
+  {}, async page => {
+    await start(page, 1);
+    const result = await inspect(page);
+    assert.equal(result.translated, 1);
+    assert.deepEqual(result.calls.flatMap(call => call.texts), ['A short sentence for translation.']);
+    const maxSliceMs = await page.evaluate(() => window.__TEST.session.scanStats.maxSliceMs);
+    assert.ok(maxSliceMs < 100, `DOM scan slice took ${maxSliceMs.toFixed(1)}ms`);
+  }, 60000);
+
 check('multiple responses are held until the whole page can appear in one DOM update',
   paragraphs(150), { mock: { delays: [30, 650] } }, async page => {
     await page.evaluate(() => window.__TEST.startTranslation());
@@ -1201,6 +1212,21 @@ check('CSS-hidden and aria-hidden content stays out of requests',
   {}, async page => {
     await start(page);
     assert.deepEqual((await inspect(page)).calls[0].texts, ['Hello world.']);
+  });
+
+check('opacity-hidden content waits for visibility before translation',
+  '<style>.transparent { opacity: 0 }</style><main><p>Visible page introduction.</p>' +
+  '<section id="transparent" class="transparent"><p>Hidden by opacity.</p>' +
+  '<button title="Hidden opacity tooltip">Action</button></section></main>', {}, async page => {
+    await start(page, 1);
+    const initial = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(!initial.some(text => text.includes('Hidden by opacity.') || text.includes('Hidden opacity tooltip')));
+    await page.evaluate(() => { document.querySelector('#transparent').style.opacity = '1'; });
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.et-translation'))
+      .some(node => node.textContent.includes('Hidden by opacity.')), null, { timeout: 5000 });
+    const finalTexts = (await inspect(page)).calls.flatMap(call => call.texts);
+    assert.ok(finalTexts.some(text => text.includes('Hidden by opacity.')));
+    assert.ok(finalTexts.some(text => text.includes('Hidden opacity tooltip')));
   });
 
 check('inline markup dividing a word does not add spaces',
